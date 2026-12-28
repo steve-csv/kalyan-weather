@@ -276,8 +276,10 @@ def _sentence(a: AQIDay) -> str:
     return s
 
 
-def outlook(days: Sequence[date], site=None) -> list[AQIDay]:
-    hourly = fetch(site, days=len(days) + 1)
+def outlook(days: Sequence[date], site=None,
+            hourly: dict | None = None) -> list[AQIDay]:
+    """`hourly` is a fetch() result the caller already holds, if it has one."""
+    hourly = hourly or fetch(site, days=len(days) + 1)
     if not hourly:
         return []
     return [d for d in (assess_day(hourly, x) for x in days) if d.aqi is not None]

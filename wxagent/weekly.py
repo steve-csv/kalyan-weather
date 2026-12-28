@@ -24,6 +24,7 @@ import re
 
 from . import config as C
 from . import (
+    dashboard,
     climate, oscillations, plain, rainsource as rsmod, regions, report,
     aqi, fog, synoptic, systems, thermal,
     upstream, web, wind, withdrawal,
@@ -886,6 +887,11 @@ def run(start: date | None = None, *, days: int = 7, quiet: bool = False,
     # the MMR in two or three cells, so a per-site table would show
     # near-identical numbers and imply a precision the model does not have.
     weekly_payload["pageMode"] = "rain" if season == "monsoon" else "weather"
+    weekly_payload["seasonKey"] = season
+    # Every place, every day: the map and the ranking read this.
+    weekly_payload["dash"] = dashboard.build_places(
+        forecasts, day_list, C.SITES_BY_KEY, PRIMARY_MODEL, now=issued,
+        home=C.HOME.key)
     aq_days = aqi.outlook(day_list)
     weekly_payload["aqi"] = [{
         "day": f"{a.day:%a %d %b}", "aqi": a.aqi, "category": a.category,

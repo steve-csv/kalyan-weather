@@ -55,6 +55,33 @@ KB: list[dict] = [
              "the 'right now' parts mean — the radar especially. The day-by-"
              "day outlook ages more gently than the present tense does.",
     },
+    {
+        "id": "page_colours",
+        "keys": [r"\b(page|site|dashboard|background|colou?rs?|theme)\b.*\b(blue|gr[ea]y|yellow|colou?rs?|theme|change\w*)\b",
+                 r"why is (it|this|everything) (blue|gr[ea]y|yellow)"],
+        "t": "Why the page changes colour",
+        "a": "The page wears the season. Sky blue is winter, dark grey is the "
+             "monsoon, and yellow is hot, clear weather. In the months between "
+             "seasons the day decides: grey when rain is likely, yellow when "
+             "it is clear. The colour follows the season the forecast "
+             "diagnoses, not the calendar, and it is never a warning by "
+             "itself — alerts always say so in words.",
+    },
+    {
+        "id": "using_dashboard",
+        "keys": [r"how (do|to|can) (i )?(use|read) (this|the) (page|dashboard|chart|graph)",
+                 r"what (do|does) the (three |3 )?(lines|dots|bars|tiles)",
+                 r"where (is|are|can i (find|see)) the (radar|track record|storms?|air|week)"],
+        "t": "Finding your way round the page",
+        "a": "Pick a day at the top, then press any tile (High, Feels like, "
+             "Air quality, Peak gust and so on) to draw it hour by hour. The "
+             "three lines are three weather models, never averaged: where they "
+             "sit together the forecast is firm, where they spread it isn't. "
+             "The row of buttons under the chart opens the week, air, storms, "
+             "rain and radar, the track record and the working behind the "
+             "forecast. On the MMR page the tiles recolour the map and re-rank "
+             "the 19 places.",
+    },
 
     # ---- radar ----------------------------------------------------------
     {

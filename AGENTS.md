@@ -68,6 +68,9 @@ wxagent/
   samkb.py        Sam's written notes, shipped into the page
   plain.py        the forecaster-register wording layer
   recent.py       rolling forecast-vs-actual record
+  dashboard.py    the figures behind the page's tiles, day strip, hourly chart
+                  and map: [primary, lowest model, highest model] per day,
+                  one hourly series per model. Never a mean.
   backtest.py     deep multi-season scoring with bootstrap intervals
   web.py          the entire HTML/CSS/JS template
   ghpages.py      public build into docs/, secret guard, publish
@@ -205,11 +208,53 @@ ozone-only number raise an alert.
 the members share one blind spot for locally forced convection. The wording
 layer says "nothing organised expected", never "dry", during the monsoon.
 
+**A normals window that crosses New Year ran backwards.** The ±7-day window
+was built from two dates in one year, so from 26 Dec to 7 Jan its end came
+before its start, the archive refused, and every "vs normal" figure went blank
+with nothing in the log. `thermal.fetch_normals` now asks once per site for ten
+whole years, pinned to ERA5, and does the windowing itself. The old code also
+averaged single dates while the page claimed a ±7-day window; figures moved by
+up to about 1 °C when that was put right.
+
+**`actions/cache` saves nothing when the job fails.** Nearly every cloud run in
+December 2026 hit its step limit, apparently re-downloading normals each day
+because the run that fetched them never lived to save them. The workflow now
+restores and saves in separate steps, and the save runs even after a failure.
+
+**An old picture under "right now".** With the C-band stalled for 21 hours the
+text was correctly read from Colaba while the C-band's last frame sat beside
+it. A frame over an hour old now goes behind its own label, with its age.
+
+## The page
+
+`web.py` holds one template for both pages. It is a dashboard: a banner with
+the day picker, figures you can press, one chart (or the MMR map) that they
+drive, then sections drawn on demand by `drawPanel`. Long prose belongs inside
+`more(...)`; a limit the reader needs stays outside it.
+
+**The season colours the page.** `season()` sets `data-season` on `<html>`:
+`winter` sky blue, `monsoon` dark grey, `summer` yellow. It reads `seasonKey`,
+which is diagnosed. In the pre- and post-monsoon months the day decides: wet is
+grey, clear is yellow. Every colour is a token at the top of the stylesheet, so
+a new season is one block there. The site opens in its daylight colours
+whatever the device prefers; the button gives the night version.
+
+The three model colours were checked for colour-blind separation and contrast
+on every season's card colour, and each line also has its own dash. If you
+change a card colour, check them again. Colour never carries meaning alone.
+
+`dash` may be missing from an older cached payload. The page must still draw.
+
+Test all three seasons before publishing, not just today's: change `seasonKey`
+and `pageMode` in a payload and render it. Press every tile, day and section at
+phone width. A script error inside a section leaves the previous one on screen,
+which looks like a dead button, not a crash.
+
 ## Performance
 
 `.cache/` holds ERA5 climate normals — ten years per site, from the slow
-archive API. A cold machine re-downloads them and the weekly outlook can run
-past a CI timeout; the workflow caches the directory for that reason.
+archive API, one request and one file per site per year of use. The workflow
+caches the directory between runs.
 
 Multi-site fetches are batched (`SITES_PER_REQUEST`). Nineteen sites in one
 request set take about 6 seconds; one request per site took minutes.

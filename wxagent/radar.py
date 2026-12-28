@@ -926,8 +926,12 @@ def _choose(c: RadarScan | None, s: RadarScan | None, *,
                       "age is unknown and the present is read from Colaba's "
                       "S-band instead.")
         else:
-            s.note = (f"The C-band's latest scan is from "
-                      f"{c.scanned_at:%H:%M}, {c.age_minutes:.0f} minutes old, "
+            # "20:34" alone reads as this evening when it is yesterday's.
+            old = c.age_minutes
+            age = (f"{c.scanned_at:%H:%M}, {old:.0f} minutes old" if old < 120
+                   else f"{c.scanned_at:%H:%M on %a %d %b}, "
+                        f"{old / 60:.0f} hours old")
+            s.note = (f"The C-band's latest scan is from {age}, "
                       "so the present is read from Colaba's S-band instead.")
         if not quiet:
             print(f"  ! {s.note}")

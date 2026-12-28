@@ -82,8 +82,13 @@ jobs:
       # normals for every thermal site and running past the job timeout -
       # which is why the first three runs were cancelled while the daily step
       # beside them, needing only one site's normals, passed fine.
+      #
+      # Restore and save are separate steps because the combined action only
+      # saves when the whole job succeeds. A run that hit a step limit threw
+      # away everything it had downloaded, so the next one started from the
+      # same place and hit the same limit - every day but two in December 2026.
       - name: Restore the climate-normals cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .cache
           key: wx-cache-${{ github.run_id }}
@@ -99,6 +104,13 @@ jobs:
       - name: Build the Mumbai MMR weekly outlook
         timeout-minutes: 12
         run: python -u -m wxagent weekly
+
+      - name: Save the climate-normals cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache
+          key: wx-cache-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Publish to GitHub Pages
         timeout-minutes: 4

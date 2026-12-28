@@ -254,12 +254,10 @@ def render(payload: dict, windy_links: list, model_links: list, *,
 def render_artifact(payload: dict, weekly: dict, windy_links: list,
                     model_links: list) -> str:
     """
-    Body-only variant for publishing as an Artifact.
+    The variant published as a claude.ai Artifact: one complete document.
 
-    The Artifact host supplies its own <!doctype>/<head>/<body> skeleton and its
-    own light/dark toggle, so this strips the document wrapper and the page's
-    own theme button. Both views ship in one page as tabs, so a single URL
-    carries the whole forecast.
+    Both views ship in it as tabs, so a single URL carries the whole forecast,
+    and the page's own light/dark button is left out because the host has one.
     """
     payload = dict(payload)
     payload["artifact"] = True
@@ -270,12 +268,16 @@ def render_artifact(payload: dict, weekly: dict, windy_links: list,
     full = render(payload, windy_links, model_links, weekly=weekly,
                   carry_key=False)
 
-    style = re.search(r"<style>(.*?)</style>", full, re.S)
-    body = re.search(r"<body>(.*?)</body>", full, re.S)
-    if not style or not body:                     # template changed shape
+    if "<style>" not in full or "<body>" not in full:   # template changed shape
         raise RuntimeError("could not split template for artifact rendering")
-
-    return f"<style>{style.group(1)}</style>\n{body.group(1).strip()}\n"
+    about = ("An interactive weather dashboard for Kalyan West and the Mumbai "
+             "Metropolitan Region. Pick a day and a figure to see it hour by "
+             "hour from three weather models, or compare 19 places on a map. "
+             "Also covers air quality, fog, storms, rain and radar, and its own "
+             "track record. Coloured sky blue in winter, dark grey in the "
+             "monsoon and yellow in clear summer weather. Unofficial.")
+    return full.replace(
+        "</title>", f'</title>\n<meta name="claude:search" content="{about}">', 1)
 
 
 def _escape(text: str) -> str:
@@ -312,842 +314,533 @@ _TEMPLATE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <style>
-/* Ethnocentric is a commercial Typodermic face. It is not on any font CDN
-   this page is permitted to load from, and shipping a copy we have no licence
-   for is not an option, so the display role uses ORBITRON - the closest
-   freely-licensed match for Ethnocentric's wide, squared, technical letter -
-   with Rajdhani carrying that squared feel down into labels and figures.
-   Long explanatory prose deliberately stays on a neutral humanist stack: a
-   squared display face at reading size turns the paragraphs this page exists
-   to be read for into a wall of blocks. */
-@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800;900&family=Rajdhani:wght@500;600;700&display=swap');
+/* Orbitron stands in for Ethnocentric, a commercial face no CDN this page may
+   load from carries; Rajdhani takes the squared feel down into labels. Long
+   text stays on the system stack. */
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800&family=Rajdhani:wght@500;600;700&display=swap');
 
+/* ---- the three seasons ---------------------------------------------------
+   The page is coloured by the weather it reports: sky blue in winter, dark
+   grey in the monsoon, yellow under clear summer skies. season() in the
+   script picks one from the DIAGNOSED season, never the calendar.
+
+   Each token is written once as light-dark(light, dark). The monsoon is dark
+   grey in both themes - that is what was asked for, and what the sky does -
+   so it pins color-scheme to dark and only deepens when the reader's theme is
+   dark. Every text token is 4.5:1 or better on its own surface. */
 :root{
-  color-scheme: light;
-
+  color-scheme:light dark;
   --font-display:"Orbitron",ui-sans-serif,system-ui,"Segoe UI",sans-serif;
-  --font-ui:"Rajdhani","Orbitron",ui-sans-serif,system-ui,sans-serif;
+  --font-ui:"Rajdhani",ui-sans-serif,system-ui,"Segoe UI",sans-serif;
   --font-body:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,
               "Helvetica Neue",Arial,sans-serif;
 
-  /* YELLOW, GREY, BLACK on a light ground.
-     Yellow is a FILL and an EDGE, never body text. At the brightness that
-     makes it read as yellow it cannot reach 4.5:1 against a light surface,
-     so wherever yellow has to carry words the words are BLACK ON YELLOW, and
-     wherever yellow-family text is genuinely needed the token is --amber-ink,
-     which is measured rather than eyeballed (5.9:1 on --surface-1).
-     Everything else is ink and grey, which is what keeps a page this
-     saturated legible. */
-  --yellow:#ffc400; --yellow-hi:#ffd84d; --yellow-deep:#e0a800;
-  --amber-ink:#7a5600;
-  --ease:cubic-bezier(.22,.61,.36,1);
+  /* winter - also the fallback before the script has run */
+  --sky:light-dark(#8fd0f7,#175a86);
+  --ridge1:light-dark(#69b4e2,#114668); --ridge2:light-dark(#4596cb,#0c344f);
+  --sun:light-dark(#fff3c9,#cfe6f5);
+  --plane:light-dark(#e9f6fe,#081924); --surface-1:light-dark(#ffffff,#10293b);
+  --raise:light-dark(#dceffb,#17384f);
+  --text-primary:light-dark(#06243a,#eaf6fe);
+  --text-secondary:light-dark(#274759,#b9d1e1);
+  --muted:light-dark(#466377,#96b2c5);
+  --grid:light-dark(#d2e6f3,#20455c); --axis:light-dark(#8fb5cd,#4a7490);
+  --accent:light-dark(#0a5fa0,#7ecbfb); --on-accent:light-dark(#ffffff,#06243a);
+  --sea:light-dark(#b9e0f7,#0b2233);
 
-  --surface-1:#fffef9; --plane:#eceade;
-  --text-primary:#0d0d0c; --text-secondary:#3b3a36;
-  --muted:#5c5a53;                        /* 7.0:1 on --surface-1 */
-  --grid:#e2e0d6; --axis:#b2afa2; --border:rgba(13,13,12,0.13);
-  --series-1:#e0a800;
+  /* the three models, fixed whatever the season: colour follows the model.
+     Checked with the palette validator on every surface above and below. */
+  --m1:light-dark(#1668b8,#4a9be8); --m2:light-dark(#c2410c,#e8743b);
+  --m3:light-dark(#0f8a5f,#2fae7d);
 
-  /* Ordinal ramp: pale straw to near-black, so magnitude always reads as
-     MORE INK on the page. Every step is declared - a missing custom property
-     resolves to nothing and the mark renders solid black, which is how two
-     donut slices came out black on an early build. */
-  --seq-100:#fdf2c4; --seq-250:#fbe291; --seq-350:#f8cd4e;
-  --seq-400:#eab308; --seq-450:#c08f04; --seq-550:#8a6603; --seq-650:#4a3701;
+  /* severity keeps its own hues in every season, and always has a word
+     beside it */
+  --good:light-dark(#1a7434,#6fd487); --warning:light-dark(#855700,#f0bf4c);
+  --serious:light-dark(#ad4308,#ff9f69); --critical:light-dark(#b51d1d,#ff8b83);
 
-  /* Semantics stay their own hues - a severity scale rendered in shades of
-     the brand colour is a severity scale nobody can read at a glance. All
-     four are measured at 4.5:1 or better on --surface-1. */
-  --good:#2e7d32; --warning:#9a6a00; --serious:#b85009; --critical:#c0271f;
-  /* Cold. The only hue on the page that means temperature rather than
-     severity - the coldest-places card needed one, and red/amber already
-     mean "danger". About 6.8:1 on --surface-1. */
-  --cold:#1f5f9e;
-  --radius:12px;
+  --border:color-mix(in srgb,var(--text-primary) 15%,transparent);
+  --series-1:var(--accent);
+  --seq-250:color-mix(in oklab,var(--accent) 34%,var(--surface-1));
+  --seq-400:color-mix(in oklab,var(--accent) 58%,var(--surface-1));
+  --seq-550:color-mix(in oklab,var(--accent) 80%,var(--surface-1));
+  --seq-650:var(--accent);
+  --radius:14px;
 }
+:root[data-theme="light"]{color-scheme:light}
+:root[data-theme="dark"]{color-scheme:dark}
 
-@media (prefers-color-scheme: dark){
-  :root:where(:not([data-theme="light"])){
-    color-scheme: dark;
-    --yellow:#ffd23d; --yellow-hi:#ffe480; --yellow-deep:#f0b400;
-    --amber-ink:#ffd23d;
-    --surface-1:#17170f; --plane:#0c0c08;
-    --text-primary:#f4f2e6; --text-secondary:#c0bdac; --muted:#908d7e;
-    --grid:#2a2a1e; --axis:#45422f; --border:rgba(244,242,230,0.14);
-    --series-1:#ffc400;
-    /* Ramp reversed for the dark ground: lighter as the value grows, so
-       magnitude is still "more ink against the page". */
-    --seq-100:#4a3701; --seq-250:#6b5002; --seq-350:#8a6603;
-    --seq-400:#c08f04; --seq-450:#eab308; --seq-550:#f8cd4e; --seq-650:#fde68a;
-    --good:#62c168; --warning:#e5b93a; --serious:#ef8a4a; --critical:#ef5f52;
-    --cold:#7fb3e6;
-  }
+:root[data-season="summer"]{
+  --sky:light-dark(#ffcf33,#755600);
+  --ridge1:light-dark(#f3b41c,#573d00); --ridge2:light-dark(#dc930c,#3a2900);
+  --sun:light-dark(#ff8f0f,#ffc933);
+  --plane:light-dark(#fff5d0,#171102); --surface-1:light-dark(#fffdf2,#2a2108);
+  --raise:light-dark(#ffedb0,#3b2f0f);
+  --text-primary:light-dark(#2a1e00,#fff4d2);
+  --text-secondary:light-dark(#55430e,#dfcf9f);
+  --muted:light-dark(#695415,#bfad79);
+  --grid:light-dark(#f0e1ac,#463915); --axis:light-dark(#c5ac5f,#85702d);
+  --accent:light-dark(#9a3d00,#ffcb3b); --on-accent:light-dark(#ffffff,#2a1e00);
+  --sea:light-dark(#f7e2a0,#211903);
 }
-:root[data-theme="dark"]{
-  color-scheme: dark;
-  --yellow:#ffd23d; --yellow-hi:#ffe480; --yellow-deep:#f0b400;
-  --amber-ink:#ffd23d;
-  --surface-1:#17170f; --plane:#0c0c08;
-  --text-primary:#f4f2e6; --text-secondary:#c0bdac; --muted:#908d7e;
-  --grid:#2a2a1e; --axis:#45422f; --border:rgba(244,242,230,0.14);
-  --series-1:#ffc400;
-  --seq-100:#4a3701; --seq-250:#6b5002; --seq-350:#8a6603;
-  --seq-400:#c08f04; --seq-450:#eab308; --seq-550:#f8cd4e; --seq-650:#fde68a;
-  --good:#62c168; --warning:#e5b93a; --serious:#ef8a4a; --critical:#ef5f52;
-  --cold:#7fb3e6;
+:root[data-season="monsoon"]{
+  color-scheme:dark;
+  --sky:#4b5158; --ridge1:#3a3f45; --ridge2:#2a2e33; --sun:#99a2ab;
+  --plane:#30343a; --surface-1:#3d4249; --raise:#4a5058;
+  --text-primary:#f7f9fb; --text-secondary:#d7dde3; --muted:#bac2ca;
+  --grid:#525962; --axis:#828b95; --accent:#93d3ff; --on-accent:#0d2231;
+  --sea:#2a2e33;
 }
-
-/* Motion: one easing curve for the whole page, and a single global stop.
-   Scattered durations and mismatched curves are most of what makes a page
-   feel improvised rather than made. */
-@media (prefers-reduced-motion: reduce){
-  *,*::before,*::after{
-    animation-duration:.001ms !important; animation-iteration-count:1 !important;
-    transition-duration:.001ms !important; scroll-behavior:auto !important;
+:root[data-season="monsoon"][data-theme="dark"]{
+  --sky:#24282c; --ridge1:#1c1f23; --ridge2:#141619; --sun:#6d757d;
+  --plane:#121416; --surface-1:#1f2226; --raise:#2a2e33; --grid:#353a40;
+  --axis:#626a73; --sea:#16181b;
+}
+@media (prefers-color-scheme:dark){
+  :root[data-season="monsoon"]:not([data-theme="light"]){
+    --sky:#24282c; --ridge1:#1c1f23; --ridge2:#141619; --sun:#6d757d;
+    --plane:#121416; --surface-1:#1f2226; --raise:#2a2e33; --grid:#353a40;
+    --axis:#626a73; --sea:#16181b;
   }
 }
 
-/* ---- weather mood -------------------------------------------------------
-   The page takes its ground from the day being forecast: bright yellow when
-   it is dry, draining through straw to grey and then charcoal as the rain
-   gets heavier. That progression is the whole reason the palette is yellow
-   and grey - they are the two ends of the weather, and the page moves along
-   the axis between them instead of swapping unrelated hues.
-
-   The tint is applied to the PAGE PLANE only, never to a card surface or a
-   mark. Charts keep their validated palette against an unchanged surface, so
-   tinting the page can never quietly break a contrast ratio. */
-:root[data-wx="sunny"]  { --plane:#faf0cf; --g1:#fff8e0; --g2:#f3e2a6;
-                          --mood:#c98a00; --sky:#ffc400; }
-:root[data-wx="light"]  { --plane:#f2efe2; --g1:#faf7ec; --g2:#e6e1cc;
-                          --mood:#a8801a; --sky:#ecc95f; }
-:root[data-wx="wet"]    { --plane:#e7e6df; --g1:#f2f1ea; --g2:#d3d2c8;
-                          --mood:#6d6a5d; --sky:#b9b6a6; }
-:root[data-wx="heavy"]  { --plane:#d9d8d1; --g1:#e6e5df; --g2:#c1c0b8;
-                          --mood:#46443d; --sky:#8f8d83; }
-:root[data-wx="severe"] { --plane:#d7cfc8; --g1:#e3ddd6; --g2:#bdb3aa;
-                          --mood:#a33b1e; --sky:#c2604a; }
-
-@media (prefers-color-scheme: dark){
-  :root:where(:not([data-theme="light"]))[data-wx="sunny"]  { --plane:#241c04; --g1:#33280a; --g2:#140f02; --mood:#ffc400; --sky:#e0a800; }
-  :root:where(:not([data-theme="light"]))[data-wx="light"]  { --plane:#1f1c0c; --g1:#2c2812; --g2:#110f06; --mood:#ecc95f; --sky:#c9a63f; }
-  :root:where(:not([data-theme="light"]))[data-wx="wet"]    { --plane:#16160f; --g1:#202016; --g2:#0b0b07; --mood:#b9b6a6; --sky:#8f8d83; }
-  :root:where(:not([data-theme="light"]))[data-wx="heavy"]  { --plane:#121210; --g1:#1b1b18; --g2:#080808; --mood:#9c9a91; --sky:#6d6b63; }
-  :root:where(:not([data-theme="light"]))[data-wx="severe"] { --plane:#210f08; --g1:#31170d; --g2:#120703; --mood:#ef7a54; --sky:#a33b1e; }
-}
-:root[data-theme="dark"][data-wx="sunny"]  { --plane:#241c04; --g1:#33280a; --g2:#140f02; --mood:#ffc400; --sky:#e0a800; }
-:root[data-theme="dark"][data-wx="light"]  { --plane:#1f1c0c; --g1:#2c2812; --g2:#110f06; --mood:#ecc95f; --sky:#c9a63f; }
-:root[data-theme="dark"][data-wx="wet"]    { --plane:#16160f; --g1:#202016; --g2:#0b0b07; --mood:#b9b6a6; --sky:#8f8d83; }
-:root[data-theme="dark"][data-wx="heavy"]  { --plane:#121210; --g1:#1b1b18; --g2:#080808; --mood:#9c9a91; --sky:#6d6b63; }
-:root[data-theme="dark"][data-wx="severe"] { --plane:#210f08; --g1:#31170d; --g2:#120703; --mood:#ef7a54; --sky:#a33b1e; }
-
-*{box-sizing:border-box}
-body{
-  margin:0; color:var(--text-primary);
-  font:15.5px/1.68 var(--font-body);
-  -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
-  padding:0 0 72px;
-  /* Sky gradient: light at the horizon, deeper overhead. `fixed` keeps it
-     still while the content scrolls, so it behaves like a sky rather than a
-     long painted strip. --plane remains the flat fallback and is what the
-     translucent header mixes against. */
-  background:var(--plane);
-  background-image:linear-gradient(180deg,var(--g2) 0%,var(--g1) 46%,var(--plane) 100%);
-  background-attachment:fixed;
-  transition:background-color .7s var(--ease);
-}
-.wrap{max-width:1080px;margin:0 auto;padding:0 16px}
-
-/* Keyboard focus. Every interactive thing on this page was reachable by tab
-   and invisible while focused, which makes it unusable without a mouse. One
-   ring, in the accent, on the token system so it works on both grounds. */
-:where(a,button,[tabindex]):focus-visible{
-  outline:2px solid var(--series-1); outline-offset:2px; border-radius:8px;
-}
-.navbtn,.tabs button,.sk-chip{transition:color .18s var(--ease),
-  background-color .18s var(--ease),border-color .18s var(--ease)}
-
-/* ---- animated weather scene ------------------------------------------
-   Drawn in CSS against the page, behind the content, so it costs no network
-   request and cannot be blocked by a CSP. It sits at low opacity and never
-   takes pointer events - the forecast has to stay readable over it.
-   Everything here is disabled under prefers-reduced-motion: a full-screen
-   field of falling streaks is a genuine vestibular problem for some readers,
-   and the page must work without it. */
-.sky{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
-.sky>*{position:absolute}
-
-/* Sun: a disc with a slowly turning ray corona, not a blurred blob. */
-.sunwrap{top:-60px;right:-30px;width:330px;height:330px;opacity:.95}
-.sunwrap .glow{position:absolute;inset:-40%;border-radius:50%;
-  background:radial-gradient(circle,var(--sky) 0%,transparent 58%);
-  opacity:.55;animation:sunpulse 11s ease-in-out infinite}
-.sunwrap svg{position:absolute;inset:0;width:100%;height:100%;
-  color:var(--sky);animation:spin 140s linear infinite}
-@keyframes sunpulse{0%,100%{transform:scale(1);opacity:.55}
-                    50%{transform:scale(1.06);opacity:.75}}
-@keyframes spin{to{transform:rotate(360deg)}}
-
-/* Clouds: actual silhouettes, drawn as overlapping lobes in SVG. */
-.cloud{animation:drift linear infinite;color:var(--sky)}
-.cloud svg{display:block;width:100%;height:auto}
-@keyframes drift{from{transform:translateX(-38vw)}to{transform:translateX(138vw)}}
-
-.rainlayer{inset:0;opacity:0}
-.rainlayer i{position:absolute;top:-14%;width:1.4px;border-radius:1px;
-  background:linear-gradient(to bottom,transparent,var(--sky));
-  animation:fall linear infinite}
-@keyframes fall{to{transform:translateY(118vh)}}
-
-.flash{inset:0;background:#fff;opacity:0}
-.flash.on{animation:zap 1.5s ease-out}
-@keyframes zap{0%{opacity:0}4%{opacity:.30}9%{opacity:0}
-               14%{opacity:.18}20%{opacity:0}100%{opacity:0}}
-
-@media (prefers-reduced-motion: reduce){
-  .sun,.cloud,.rainlayer i,.flash{animation:none!important}
-  .rainlayer{display:none}
-}
-
-/* ---- app shell -------------------------------------------------------- */
-header{
-  position:sticky;top:0;z-index:20;
-  background:color-mix(in srgb,var(--plane) 88%,transparent);
-  backdrop-filter:saturate(1.4) blur(12px);
-  -webkit-backdrop-filter:saturate(1.4) blur(12px);
-  border-bottom:2px solid var(--mood);
-  padding:14px 16px;margin:0 0 18px;
-  display:flex;justify-content:space-between;align-items:center;gap:14px;
-  flex-wrap:wrap;
-}
-.hero .fig{color:var(--mood)}
-
-/* Cards float above the coloured sky. A slightly translucent surface lets a
-   hint of the weather colour through while keeping text on a near-neutral
-   background, so contrast never depends on the mood. */
-.card,.skoda,.rbar{position:relative;z-index:1}
-.card,.skoda{
-  box-shadow:0 1px 2px rgba(0,0,0,.06),0 14px 34px -22px rgba(0,0,0,.5);
-}
-.skoda{background:color-mix(in srgb, var(--surface-1) 97%, var(--mood))}
-.card>h2:first-child{
-  display:flex;align-items:center;gap:9px;
-}
-.card>h2:first-child::before{
-  content:'';width:3px;height:16px;border-radius:2px;background:var(--mood);
-  flex:none;
-}
-.wrap{max-width:1080px;margin:0 auto}
-/* One type scale, used everywhere: 11.5 / 12.5 / 13.5 / 15 / 17 / 22 / 27.
-   Display sizes get negative tracking because system grotesques set loose at
-   large sizes; small labels get positive tracking for the opposite reason. */
-/* Orbitron is a WIDE face. Every size here is a step or two below what the
-   same level would take in a normal grotesque, and the tracking is positive
-   rather than negative, because a squared display letter needs air between
-   the forms instead of the tightening a humanist face wants. Uppercase on
-   headings only - Orbitron's lowercase is where it looks most like a sci-fi
-   prop and least like an instrument. */
-h1{font-family:var(--font-display);font-size:20px;margin:0 0 5px;
-   font-weight:800;letter-spacing:.028em;line-height:1.24;text-wrap:balance;
-   text-transform:uppercase}
-h2{font-family:var(--font-display);font-size:13.5px;margin:0 0 15px;
-   font-weight:700;letter-spacing:.075em;line-height:1.38;text-wrap:balance;
-   text-transform:uppercase}
-h3{font-family:var(--font-ui);font-size:13px;margin:0 0 9px;font-weight:700;
-   letter-spacing:.055em;text-transform:uppercase}
-
-/* Figures, labels and anything that sits in a column get the squared UI face
-   so the technical register carries past the headings, while paragraphs stay
-   on the body stack. */
-.tile .val,.dval,.tstat b,.sval,.uval,.hero .fig,.av,.rgw,.rgp,
-.tile .lab,.dname,.tkey,.rname span,.slab,.ulab,.tlab,.hlab,.bstat,
-th,.pill,.tag,.navbtn,.tabs button,.rbtn,.sk-chip{
-  font-family:var(--font-ui);
-}
-.tile .lab,.dname,.tkey,.rname span,.bstat,th{
-  text-transform:uppercase;letter-spacing:.07em;font-weight:700;
-}
-p{text-wrap:pretty}
-.sub{color:var(--text-secondary);font-size:13px;margin:0;line-height:1.55}
-
-/* Figures line up in columns all over this page - totals, rain rates, scores.
-   Proportional digits make those columns ragged, so every numeric surface
-   gets tabular figures. */
-.tile .val,.dval,.tstat b,.sval,.uval,.tlab,.hero .fig,td,th,
-.belt .bsent,.rcard li,.tick{font-variant-numeric:tabular-nums}
-
-/* Small caps-style labels need air between letters to stay legible. */
-.dname,.tkey,.rname span{font-feature-settings:"cv05" 1}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:12px}
+body{margin:0;background:var(--plane);color:var(--text-primary);
+  font:16px/1.55 var(--font-body);-webkit-font-smoothing:antialiased;
+  overflow-x:clip}
+.in{max-width:1180px;margin:0 auto;padding:0 16px}
+main.in{padding-bottom:56px}
+h1,h2,h3,p{margin:0}
+h1{font:800 22px/1.15 var(--font-display);text-wrap:balance}
+h2{font:700 17px/1.25 var(--font-display);margin:0 0 12px;text-wrap:balance}
+h3{font:700 17px/1.3 var(--font-ui);margin:18px 0 8px}
+b{font-weight:650}
+a{color:var(--accent);text-underline-offset:3px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:where(a,button,summary,input,[tabindex]):focus-visible{
+  outline:3px solid var(--accent);outline-offset:2px;border-radius:8px}
+svg{display:block}
+.sub,.pc{color:var(--muted);font-size:14px}
 .muted{color:var(--muted)}
-.card{
-  /* Mixed with a trace of the weather colour so cards sit in the scene rather
-     than on top of it. The proportion is small on purpose: text and charts
-     must keep a near-neutral background whatever the mood. */
-  background:color-mix(in srgb, var(--surface-1) 97%, var(--mood));
-  border:1px solid var(--border);
-  border-radius:var(--radius); padding:20px; margin-bottom:16px;
+.num{font-variant-numeric:tabular-nums}
+
+/* ---- the banner: sky, hills, the day's figures, the day picker ---- */
+.top{position:relative;background:var(--sky);overflow:hidden;
+  padding:14px 0 16px;isolation:isolate}
+.top h1,.top .big{color:var(--text-primary)}
+.top .sub,.top .cap{color:var(--text-primary)}
+.scene{position:absolute;inset:0;z-index:-1;overflow:hidden}
+.scene>*{position:absolute}
+.scene .ridge{left:0;right:0;bottom:0;width:100%;height:46%}
+.scene .r1{fill:var(--ridge1)} .scene .r2{fill:var(--ridge2)}
+.scene .disc{right:9%;top:88px;width:138px;height:138px;border-radius:50%;
+  background:var(--sun)}
+[data-season="summer"] .scene .disc{width:176px;height:176px;top:82px}
+[data-season="monsoon"] .scene .disc{width:96px;height:96px;opacity:.55}
+.scene .haze{left:0;right:0;bottom:24%;height:46px;
+  background:linear-gradient(transparent,color-mix(in srgb,var(--plane) 60%,transparent),transparent)}
+.scene .cloud{color:color-mix(in srgb,var(--text-primary) 17%,var(--sky));
+  animation:drift linear infinite alternate}
+.scene .cloud svg{width:100%;height:auto}
+.scene .drops{inset:0}
+.scene .drops i{position:absolute;top:-12%;width:2px;border-radius:1px;
+  background:linear-gradient(transparent,var(--accent));opacity:.55;
+  animation:fall linear infinite}
+@keyframes drift{from{transform:translateX(-24px)}to{transform:translateX(52px)}}
+@keyframes fall{to{transform:translateY(560px)}}
+.bar{display:flex;justify-content:space-between;align-items:flex-start;
+  gap:12px 16px;flex-wrap:wrap}
+.nav,.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.navbtn,.tabs button,.seg button,.ptabs button,.rbtn,.sk-chip,.sk-send{
+  font:600 16px/1.1 var(--font-ui);min-height:44px;padding:0 16px;
+  border-radius:999px;border:1px solid var(--border);
+  background:var(--surface-1);color:var(--text-primary);
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  text-decoration:none}
+.navbtn:hover,.ptabs button:hover,.sk-chip:hover,.seg button:hover{
+  border-color:var(--accent)}
+.tabs button[aria-selected="true"],.seg button[aria-pressed="true"],
+.ptabs button[aria-selected="true"],.rbtn,.sk-send{
+  background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.now{display:grid;gap:6px 28px;padding:20px 0 18px;max-width:760px}
+@media(min-width:640px){.now{grid-template-columns:auto 1fr;align-items:end}}
+.big{font:800 clamp(52px,11vw,84px)/.95 var(--font-display);
+  display:flex;align-items:baseline;gap:18px;white-space:nowrap}
+.big span+span{font-size:.5em;opacity:.8}
+.big small{display:block;font:600 16px/1.3 var(--font-ui);margin-top:4px}
+.say .dayname{font:700 19px/1.25 var(--font-ui)}
+.say .verdict{font-size:17px;line-height:1.45;max-width:46ch}
+.days{display:grid;gap:6px;grid-template-columns:repeat(7,minmax(0,1fr))}
+.days.wk{grid-template-columns:repeat(8,minmax(0,1fr))}
+.days button{background:var(--surface-1);border:2px solid transparent;
+  border-radius:12px;padding:9px 6px;text-align:center;min-height:92px;
+  font-family:var(--font-ui);display:grid;align-content:start;gap:1px}
+.days button:hover{border-color:var(--axis)}
+.days button[aria-pressed="true"]{background:var(--accent);
+  color:var(--on-accent)}
+.days .d{font-weight:700;font-size:17px;line-height:1.15}
+.days .dt{font-size:14px;line-height:1.2;opacity:.85}
+.days .hl{font-weight:700;font-size:18px;line-height:1.3;
+  font-variant-numeric:tabular-nums}
+.days .hl i{font-style:normal;font-weight:500;opacity:.8}
+.days .tg{font-size:14px;line-height:1.15;font-weight:600}
+@media(max-width:640px){
+  .days,.days.wk{gap:4px}
+  .days button{padding:8px 1px;min-height:84px;border-radius:9px}
+  .days .d{font-size:15px} .days .dt{font-size:13px}
+  .days .hl{font-size:15px;display:grid;line-height:1.15}
+  .days .tg{display:none}
+  .days.wk{grid-template-columns:repeat(7,minmax(0,1fr))}
+  .days.wk button:first-child{grid-column:1/-1;min-height:44px;
+    display:flex;gap:8px;justify-content:center;align-items:center}
 }
-.grid{display:grid;gap:16px}
-@media(min-width:820px){ .g2{grid-template-columns:1fr 1fr} .g3{grid-template-columns:repeat(3,1fr)} }
 
-/* header */
-header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px;flex-wrap:wrap}
-.navbtn{
-  background:var(--surface-1);color:var(--text-secondary);border:1px solid var(--border);
-  border-radius:999px;padding:7px 14px;cursor:pointer;font:inherit;font-size:13px;
-  text-decoration:none;display:inline-block;
-}
-.navbtn:hover{color:var(--text-primary)}
-.nav{display:flex;gap:8px}
-.tabs{display:inline-flex;gap:4px;background:var(--surface-1);border:1px solid var(--border);
-  border-radius:999px;padding:4px}
-.tabs button{
-  background:transparent;color:var(--text-secondary);border:0;border-radius:999px;
-  padding:7px 16px;cursor:pointer;font:inherit;font-size:13px;font-weight:550;
-}
-.tabs button[aria-selected="true"]{background:var(--series-1);color:#fff}
-.tabs button:hover:not([aria-selected="true"]){color:var(--text-primary)}
+/* ---- strips under the banner ---- */
+.strip{background:var(--surface-1);border:1px solid var(--border);
+  border-radius:var(--radius);padding:12px 16px;margin-top:12px;
+  display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap}
+.strip p{flex:1 1 320px;font-size:15px}
+.live{width:10px;height:10px;border-radius:50%;background:var(--good);flex:none}
+.rmsg{font-size:14px;color:var(--text-secondary);flex:1 1 220px}
 
-/* hero */
-.hero{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.hero .fig{font-family:var(--font-display);font-size:46px;font-weight:900;line-height:1;letter-spacing:.01em}
-.hero .cap{color:var(--text-secondary);font-size:14px;max-width:34ch}
-.headline{margin:14px 0 0;font-size:17px;font-weight:600;line-height:1.45}
+/* ---- alerts: a title each, the reasoning one tap away ---- */
+.alerts{display:grid;gap:8px;margin-top:12px}
+@media(min-width:900px){.alerts{grid-template-columns:1fr 1fr;align-items:start}}
+details.al{background:var(--surface-1);border:1px solid var(--border);
+  border-radius:var(--radius)}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.al>summary{display:flex;gap:10px;align-items:center;padding:10px 14px;
+  min-height:52px;font-weight:600;font-size:15.5px;line-height:1.35}
+.al>summary::after,.more>summary::after{content:'+';margin-left:auto;flex:none;
+  font:600 22px/1 var(--font-ui);color:var(--muted)}
+.al[open]>summary::after,.more[open]>summary::after{content:'\2212'}
+.al .ab{padding:0 14px 14px;font-size:15px;color:var(--text-secondary)}
+.tag{display:inline-block;font:700 14px/1.2 var(--font-ui);padding:4px 9px;
+  border-radius:6px;background:var(--raise);color:var(--text-primary);flex:none}
+.a-critical .tag,.t-critical,.t-high{background:var(--critical);color:var(--surface-1)}
+.a-warning .tag,.t-warning{background:var(--serious);color:var(--surface-1)}
+.a-watch .tag,.t-watch,.t-moderate{background:var(--warning);color:var(--surface-1)}
 
-/* status pill: color NEVER alone - always icon + text */
-.pill{
-  display:inline-flex;align-items:center;gap:7px;border-radius:999px;
-  padding:5px 13px;font-size:13px;font-weight:600;
-  border:1px solid var(--border);background:var(--plane);color:var(--text-primary);
-}
-.pill .dot{width:9px;height:9px;border-radius:50%;flex:none}
-.s-none .dot{background:var(--muted)} .s-good .dot{background:var(--good)}
-.s-warning .dot{background:var(--warning)} .s-serious .dot{background:var(--serious)}
-.s-critical .dot{background:var(--critical)}
+/* ---- stat tiles: each one drives the chart below ---- */
+.stats{display:grid;gap:10px;margin-top:16px;
+  grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(min-width:700px){.stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.st{position:relative;text-align:left;background:var(--surface-1);
+  border:2px solid var(--border);border-radius:var(--radius);
+  padding:12px 14px 40px;display:grid;align-content:start;gap:2px;
+  min-height:150px}
+.st:hover{border-color:var(--axis)}
+.st[aria-pressed="true"]{border-color:var(--accent);background:var(--raise)}
+.st .l{font:600 16px/1.2 var(--font-ui);color:var(--text-secondary)}
+.st .v{font:700 clamp(25px,4.4vw,34px)/1.1 var(--font-display);
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.st .v small{font:600 16px/1 var(--font-ui);margin-left:3px}
+.st .v.w{font-size:clamp(19px,3vw,24px);line-height:1.35}
+.st .n{font-size:14px;line-height:1.35;color:var(--text-secondary)}
+.spark{position:absolute;left:14px;right:14px;bottom:11px;height:22px}
+.spark svg{width:100%;height:100%;overflow:visible}
+.spark i{position:absolute;width:9px;height:9px;border-radius:50%;
+  background:var(--accent);transform:translate(-50%,-50%);
+  box-shadow:0 0 0 2px var(--surface-1)}
 
-/* stat tiles */
-.tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
-.tile{background:var(--plane);border:1px solid var(--border);border-radius:11px;padding:13px 15px}
-.tile .lab{font-size:12px;color:var(--muted);margin-bottom:5px}
-.tile .val{font-size:24px;font-weight:640;line-height:1.15;letter-spacing:-0.01em}
-.tile .note{font-size:12px;color:var(--text-secondary);margin-top:3px}
-
-/* meter (confidence) */
-.meter{display:flex;gap:3px;margin-top:7px}
-.meter i{height:6px;flex:1;border-radius:2px;background:var(--grid)}
-.meter i.on{background:var(--series-1)}
-
-svg{display:block;width:100%;height:auto;overflow:visible}
-.tick{font-size:11px;fill:var(--muted);font-variant-numeric:tabular-nums}
-.vlab{font-size:11px;fill:var(--text-secondary);font-weight:600}
+/* ---- cards, chart ---- */
+.card{background:var(--surface-1);border:1px solid var(--border);
+  border-radius:var(--radius);padding:18px;margin-top:14px}
+.card>:last-child{margin-bottom:0}
+.g2{display:grid;gap:14px;margin-top:14px}
+.g2>.card{margin-top:0}
+@media(min-width:860px){.g2{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.chead{display:flex;gap:10px 16px;align-items:center;flex-wrap:wrap;
+  margin-bottom:10px}
+.chead h2{margin:0;flex:1 1 220px}
+.seg{display:flex;gap:4px}
+.seg button{border-radius:9px;padding:0 13px}
+.read{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;
+  font:600 16px/1.3 var(--font-ui);min-height:48px;margin-bottom:4px}
+.read .when{font-weight:700;flex:0 0 auto;min-width:88px}
+.read b{font-size:19px;font-variant-numeric:tabular-nums}
+.read svg{display:inline-block;width:26px;height:8px;margin-right:5px}
+#plot{position:relative;width:100%;touch-action:pan-y}
+#plot svg{width:100%;overflow:visible;cursor:crosshair}
+.tick{font:600 14px var(--font-ui);fill:var(--muted);
+  font-variant-numeric:tabular-nums}
+.reflab{font:600 14px var(--font-ui);fill:var(--text-secondary)}
 .gl{stroke:var(--grid);stroke-width:1}
 .base{stroke:var(--axis);stroke-width:1}
+.note{font-size:14px;line-height:1.5;color:var(--muted);margin-top:10px;
+  max-width:86ch}
 
-table{width:100%;border-collapse:collapse;font-size:13.5px}
-th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;padding:7px 9px;border-bottom:1px solid var(--border)}
-td{padding:8px 9px;border-bottom:1px solid var(--border);vertical-align:top}
-tr:last-child td{border-bottom:none}
-td.num{text-align:right;font-variant-numeric:tabular-nums}
+/* ---- section tabs ---- */
+.ptabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px}
+.ptabs button{border-radius:10px}
+
+/* ---- the week, a row a day ---- */
+.wk7{display:grid;gap:4px}
+.wkr{display:grid;gap:4px 14px;align-items:center;text-align:left;width:100%;
+  grid-template-columns:92px minmax(0,1.3fr) minmax(0,1fr);
+  background:none;border:2px solid transparent;border-radius:10px;padding:7px 8px;
+  min-height:48px}
+.wkr:hover{background:var(--raise)}
+.wkr[aria-pressed="true"]{border-color:var(--accent)}
+.wkr .dn{white-space:nowrap;font:700 16px/1.2 var(--font-ui)}
+.wkr .wt{font-size:14.5px;line-height:1.4;color:var(--text-secondary)}
+.rng{display:grid;grid-template-columns:36px 1fr 36px;gap:8px;align-items:center;
+  font:700 16px/1 var(--font-ui);font-variant-numeric:tabular-nums}
+.rng span:first-child{text-align:right;color:var(--muted)}
+.trk{position:relative;height:12px;border-radius:6px;background:var(--raise)}
+.trk i{position:absolute;top:0;bottom:0;border-radius:6px;background:var(--accent)}
+.trk u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--text-primary)}
+@media(max-width:640px){
+  .wkr{grid-template-columns:88px minmax(0,1fr)}
+  .wkr .wt{grid-column:1/-1}
+}
+
+/* ---- bars, dots, matrices ---- */
+.cols{display:flex;gap:2px;align-items:flex-end;height:190px;margin:6px 0 4px}
+.cols>*{flex:1 1 0;display:flex;flex-direction:column;justify-content:flex-end;
+  align-items:center;height:100%;background:none;border:0;padding:0;
+  font:600 14px/1.2 var(--font-ui);color:var(--text-primary)}
+.cols i{display:block;width:min(100%,46px);border-radius:4px 4px 0 0;
+  background:var(--accent);min-height:2px}
+.cols.hr i{width:min(100%,24px)}
+.cols .cv{font-weight:700;font-size:16px;margin-bottom:3px}
+.cols .cl{color:var(--muted);margin-top:5px;min-height:18px;white-space:nowrap}
+.cols .on .cl{color:var(--text-primary);text-decoration:underline;
+  text-decoration-thickness:2px;text-underline-offset:4px}
+.hb{display:grid;gap:8px}
+.hb>div{display:grid;gap:2px 10px;align-items:center;
+  grid-template-columns:minmax(96px,30%) minmax(0,1fr) auto;font-size:15px}
+.hb .s{color:var(--muted);font-size:14px}
+.hb .t{height:16px}
+.hb .t i{display:block;height:100%;border-radius:0 4px 4px 0;min-width:2px}
+.hb .q{font:700 16px/1 var(--font-ui);font-variant-numeric:tabular-nums;
+  min-width:64px;text-align:right}
+.hm{display:grid;gap:2px;font:600 14px/1.1 var(--font-ui)}
+.hm>*{min-height:34px;display:grid;place-items:center;border-radius:4px;
+  text-align:center;padding:2px}
+.hm .h{color:var(--muted);min-height:24px}
+.hm .c{border:1px solid var(--grid);font-variant-numeric:tabular-nums}
+.pill{display:inline-flex;align-items:center;gap:7px;border-radius:999px;
+  padding:3px 11px;font:600 15px/1.3 var(--font-ui);background:var(--raise)}
+.pill .dot{width:10px;height:10px;border-radius:50%;flex:none;background:var(--muted)}
+.s-good .dot,.s-good i{background:var(--good)}
+.s-warning .dot,.s-warning i{background:var(--warning)}
+.s-serious .dot,.s-serious i{background:var(--serious)}
+.s-critical .dot,.s-critical i{background:var(--critical)}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));
+  margin:0 0 12px}
+.kpi{background:var(--raise);border-radius:11px;padding:11px 13px}
+.kpi b{display:block;font:700 23px/1.15 var(--font-display);
+  font-variant-numeric:tabular-nums}
+.kpi b.w{font-size:18px;line-height:1.3}
+.kpi span{font-size:14px;line-height:1.35;color:var(--text-secondary);display:block}
+.meter{display:flex;gap:3px;margin-top:7px}
+.meter i{height:7px;flex:1;border-radius:2px;background:var(--grid)}
+.meter i.on{background:var(--accent)}
+
+/* ---- the MMR map and ranking ---- */
+.mapwrap{display:grid;gap:18px}
+@media(min-width:860px){.mapwrap{grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr)}}
+#map svg{width:100%;border-radius:10px;background:var(--raise)}
+#map circle{cursor:pointer}
+.mlab{font:700 14px var(--font-ui);fill:var(--text-primary);
+  paint-order:stroke;stroke:var(--raise);stroke-width:4px;pointer-events:none}
+.rk{display:grid;gap:2px}
+.rk button{display:grid;gap:3px 10px;align-items:center;width:100%;
+  grid-template-columns:24px minmax(96px,34%) minmax(0,1fr) auto;
+  background:none;border:0;border-radius:8px;padding:4px 6px;min-height:44px;
+  text-align:left;font-size:15px}
+.rk button:hover,.rk button[aria-pressed="true"]{background:var(--raise)}
+.rk .i{color:var(--muted);font:600 14px var(--font-ui)}
+.rk .q{font:700 17px/1 var(--font-ui);font-variant-numeric:tabular-nums;
+  text-align:right;min-width:52px}
+.rk .pl{position:relative;height:14px}
+.rk .pl::before{content:'';position:absolute;left:0;right:0;top:6px;height:2px;
+  background:var(--grid)}
+.rk .pl i{position:absolute;top:4px;height:6px;border-radius:3px;
+  background:var(--seq-400)}
+.rk .pl u{position:absolute;top:1px;width:12px;height:12px;border-radius:50%;
+  background:var(--accent);transform:translateX(-50%);
+  box-shadow:0 0 0 2px var(--surface-1)}
+
+@media (min-width:700px){.rk button{min-height:36px}}
+.kpi b small{font-size:.62em}
+.dtile{display:flex;flex-direction:column;justify-content:flex-start}
+.belts,.arrs{margin-top:12px}
+@media (min-width:900px){
+  .mapwrap #map{position:sticky;top:12px;align-self:start}
+  .card .radimg{float:left;width:46%;margin:4px 24px 14px 0}
+  .more .radimg{float:none}
+  .belts,.arrs,.radimg~h3,.radimg~details{clear:both}
+}
+
+/* phone sky: the sun clears the buttons */
+@media (max-width:640px){
+  .scene .disc,[data-season] .scene .disc{width:92px;height:92px;top:148px;right:7%}
+  .strip p{flex:1 1 0}
+}
+
+/* ---- tables, quotes, expanders ---- */
 .scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font:600 15px/1.3 var(--font-ui);color:var(--muted);
+  padding:7px 9px;border-bottom:2px solid var(--axis)}
+td{padding:8px 9px;border-bottom:1px solid var(--grid);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.quote,.rwarn,.rhow,.warn{font-size:14px;line-height:1.55;
+  color:var(--text-secondary);margin:10px 0 0;max-width:86ch}
+.warn,.burst,.beltsnote{background:var(--raise);border-radius:10px;
+  padding:11px 13px;font-size:15px;line-height:1.5;margin:12px 0 0}
+.more{border-top:1px solid var(--grid);margin-top:14px}
+.more>summary{display:flex;align-items:center;gap:10px;min-height:46px;
+  font:600 16px/1.3 var(--font-ui)}
+.more>div,.more>p{font-size:15px;color:var(--text-secondary);max-width:86ch}
+.more>div{padding-bottom:8px} .more p+p{margin-top:9px}
+.pt{font-size:15px;color:var(--text-secondary);margin-top:6px;max-width:80ch}
+.rhead{font-size:16px;line-height:1.5;margin:0 0 10px;max-width:80ch}
+.lk{display:block;padding:10px 0;min-height:44px;border-bottom:1px solid var(--grid);
+  text-decoration:none;color:inherit}
+.lk:last-child{border-bottom:0}
+.lk b{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.lk span{display:block;font-size:14px;color:var(--text-secondary)}
+.apts{margin:10px 0 0;padding-left:20px;font-size:14.5px}
+.apts li{margin-bottom:6px}
+footer{color:var(--muted);font-size:14px;margin-top:26px;max-width:90ch}
 
-a{color:var(--series-1)}
-.lk{display:block;padding:11px 0;border-bottom:1px solid var(--border);text-decoration:none;color:inherit}
-.lk:last-child{border-bottom:none}
-.lk b{color:var(--series-1);font-weight:600;font-size:14px}
-.lk span{display:block;color:var(--text-secondary);font-size:12.5px;margin-top:3px;line-height:1.5}
-.lk:hover b{text-decoration:underline}
-
-.quote{
-  border-left:2px solid var(--axis); padding:2px 0 2px 14px; margin:14px 0 0;
-  color:var(--text-secondary); font-size:13px; line-height:1.6;
-}
-.warn{
-  border-left:2px solid var(--warning); padding:10px 0 10px 14px; margin:14px 0 0;
-  color:var(--text-secondary); font-size:13px; line-height:1.6;
-}
-footer{color:var(--muted);font-size:12px;line-height:1.65;margin-top:26px;text-align:center}
-
-/* windy embed */
-.windybox{background:var(--plane);border:1px solid var(--border);border-radius:11px;
-  padding:18px;text-align:center}
-.wmsg{font-size:13px;color:var(--text-secondary);margin-top:10px;line-height:1.6}
-#windy{width:100%;height:420px;border-radius:10px;overflow:hidden;margin-top:12px}
-@media(max-width:640px){#windy{height:320px}}
-
-/* climate driver tiles */
-.dgrid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
-.dtile{text-align:left;background:var(--plane);border:1px solid var(--border);
-  border-left:3px solid var(--muted);border-radius:11px;padding:12px 13px;
-  cursor:pointer;font:inherit;color:var(--text-primary);min-height:44px}
-.dtile:hover{border-color:var(--series-1)}
-.dtile.sel{outline:2px solid var(--series-1);outline-offset:-2px}
-.dtile.d-good{border-left-color:var(--good)}
-.dtile.d-bad{border-left-color:var(--critical)}
-.dtile.d-neu{border-left-color:var(--muted)}
-.dname{font-size:11px;letter-spacing:.06em;color:var(--muted);font-weight:700}
-.dval{font-size:19px;font-weight:650;margin:3px 0 1px;letter-spacing:-.01em}
-.dsub{font-size:11.5px;color:var(--text-secondary);line-height:1.4}
-.dspark{width:100%;height:22px;margin-top:7px;color:var(--series-1)}
-.dtext{margin-top:12px;padding:12px 14px;background:var(--plane);
-  border:1px solid var(--border);border-radius:10px;
-  font-size:13.5px;line-height:1.65;color:var(--text-secondary);min-height:46px}
-
-/* per-region arrival times */
-.arrs{display:grid;gap:8px}
-@media(min-width:620px){ .arrs{grid-template-columns:1fr 1fr} }
-.arr{background:var(--plane);border:1px solid var(--border);border-left:3px solid var(--muted);
-  border-radius:9px;padding:9px 11px;display:flex;flex-wrap:wrap;align-items:baseline;gap:8px}
-.arr.a-now{border-left-color:var(--critical)}
-.arr.a-soon{border-left-color:var(--warning)}
-.arr.a-mid{border-left-color:var(--series-1)}
-.arr.a-later{border-left-color:var(--series-1);opacity:.85}
-.arr.a-clear{border-left-color:var(--good);opacity:.75}
-.an{font-size:12px;font-weight:700;flex:1 1 100%}
-.av{font-size:13.5px;font-weight:650;font-variant-numeric:tabular-nums}
-.aw{font-size:11px;color:var(--muted);font-weight:500;margin-left:4px}
-.ad{font-size:11.5px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
-.amods{display:block;font-size:11.5px;color:var(--muted);margin-top:3px;
-  font-variant-numeric:tabular-nums}
-
-/* scan-vs-belts disagreement */
-.beltsnote{margin:12px 0 0;padding:12px 14px;border-radius:11px;
-  border:1px solid var(--critical);
-  background:color-mix(in srgb,var(--critical) 10%,var(--surface-1));
-  font-size:13px;line-height:1.62}
-
-/* convective burst warning */
-.burst{margin:14px 0 4px;padding:12px 14px;border-radius:11px;
-  border:1px solid var(--warning);
-  background:color-mix(in srgb,var(--warning) 12%,var(--surface-1));
-  font-size:13px;line-height:1.62}
-.burst.b-likely{border-left:3px solid var(--warning)}
-.burst.b-possible{opacity:.92}
-
-/* next-three-hours strip inside a belt card */
-.hstrip{display:flex;align-items:center;gap:5px;margin-top:9px;flex-wrap:wrap}
-.hcell{min-width:44px;text-align:center;border-radius:7px;padding:5px 6px;
-  border:1px solid var(--border);background:var(--surface-1)}
-.hval{font-size:13px;font-weight:650;font-variant-numeric:tabular-nums;
-  line-height:1.15}
-.hlab{font-size:9.5px;color:var(--muted);letter-spacing:.03em;margin-top:1px}
-.harrow{color:var(--muted);font-size:12px}
-.hunit{font-size:10px;color:var(--muted);margin-left:2px}
-/* Rain-rate tint, on the same thresholds the sentences use. */
-.hcell.hz{opacity:.6}
-.hcell.h0{border-color:color-mix(in srgb,var(--series-1) 35%,var(--border))}
-.hcell.h1{background:color-mix(in srgb,var(--series-1) 12%,var(--surface-1));
-  border-color:color-mix(in srgb,var(--series-1) 45%,var(--border))}
-.hcell.h2{background:color-mix(in srgb,var(--series-1) 24%,var(--surface-1));
-  border-color:var(--series-1)}
-.hcell.h3{background:color-mix(in srgb,var(--warning) 26%,var(--surface-1));
-  border-color:var(--warning)}
-.hcell.h4{background:color-mix(in srgb,var(--critical) 28%,var(--surface-1));
-  border-color:var(--critical)}
-
-/* radar picture */
-.radimg{margin:10px 0 14px}
-.radimg img{display:block;width:100%;max-width:640px;height:auto;
-  border-radius:12px;border:1px solid var(--border)}
-.radimg figcaption{font-size:12.5px;color:var(--text-secondary);margin-top:6px}
-.dbzbar{height:10px;max-width:640px;border-radius:5px;margin-top:8px;
-  border:1px solid var(--border)}
-.dbzticks{display:flex;justify-content:space-between;max-width:640px;
-  font-size:11px;line-height:1.25;color:var(--text-secondary);margin-top:3px}
-
-/* rain-source card */
+/* ---- rain and radar ---- */
+.belts,.arrs,.regs,.bas{display:grid;gap:8px;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr))}
+.belt,.arr,.reg,.basin,.rcard{background:var(--raise);border-radius:11px;
+  padding:11px 13px;font-size:15px;line-height:1.45}
+.basin{padding:15px 16px}
+.bname,.an,.rgn,.rname{font:700 16px/1.25 var(--font-ui);margin-bottom:2px}
+.bsent,.ad,.rgp,.rgm,.amods{font-size:14.5px;color:var(--text-secondary)}
+.amods{display:block}
+.av,.rgw{font:700 18px/1.3 var(--font-ui)}
+.b-raining .bname::before,.a-now .an::before,.b-arriving .bname::before{
+  content:'';display:inline-block;width:9px;height:9px;border-radius:50%;
+  background:var(--critical);margin-right:7px}
+.b-arriving .bname::before{background:var(--warning)}
+.hstrip{display:flex;align-items:center;gap:5px;margin-top:8px;flex-wrap:wrap}
+.hcell{min-width:48px;text-align:center;border-radius:7px;padding:4px 6px;
+  background:var(--surface-1);font-family:var(--font-ui)}
+.hval{font-weight:700;font-size:16px;font-variant-numeric:tabular-nums}
+.hlab,.hunit{font-size:13px;color:var(--muted)}
+.hcell.h2,.hcell.h3,.hcell.h4{background:var(--accent);color:var(--on-accent)}
+.hcell.h2 .hlab,.hcell.h3 .hlab,.hcell.h4 .hlab{color:inherit}
+.harrow{color:var(--muted)}
+.radimg{margin:12px 0}
+.radimg img,.radar img{display:block;width:100%;height:auto;border-radius:11px}
+.radimg img,.dbzbar,.dbzticks{max-width:640px}
+.radimg figcaption,.radar figcaption,.ranim figcaption{font-size:14px;
+  color:var(--text-secondary);margin-top:6px}
+.dbzbar{height:10px;border-radius:5px;margin-top:8px}
+.dbzticks{display:flex;justify-content:space-between;font-size:13px;
+  color:var(--text-secondary);margin-top:3px}
+.radarbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  font-size:14.5px;color:var(--text-secondary);margin:12px 0}
+.rdot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.rdot.live{background:var(--good)} .rdot.dead{background:var(--critical)}
+.radar{display:grid;gap:14px}
+@media(min-width:700px){.radar{grid-template-columns:1fr 1fr}
+  .rgrid{grid-template-columns:1fr 1fr}}
+.radar figure,.ranim,.radimg{margin-inline:0}
+.radar-fallback{grid-column:1/-1;background:var(--raise);border-radius:11px;
+  padding:14px 16px;font-size:15px}
+.rgrid{display:grid;gap:10px}
+.rcard ul{margin:6px 0;padding-left:19px}
+.ranim{margin:10px 0}
+.ranim svg{width:100%;height:auto;color:var(--text-primary)}
+.ral{font-size:15px;fill:currentColor}
+@media(max-width:700px){.ral{font-size:27px}}
+.rbelt{opacity:.6} .rbelt.lit{opacity:1;font-weight:700}
+.rcell ellipse{fill:var(--accent);opacity:.6}
+.rcell{animation:rdrift linear infinite;transform-box:fill-box;
+  transform-origin:50% 50%}
+.rcell.rc2{animation-delay:-2.4s} .rcell.rc3{animation-delay:-4.9s}
+@keyframes rdrift{0%{transform:translateX(20px) scaleY(.75);opacity:0}
+  12%{opacity:.95}62%{transform:translateX(430px) scaleY(1.05);opacity:.95}
+  86%{transform:translateX(560px) scaleY(1.7);opacity:.8}
+  100%{transform:translateX(650px) scaleY(.5);opacity:0}}
+.qs{padding-left:22px;font-size:15px} .qs li{margin-bottom:10px}
+.qaa{color:var(--text-secondary)}
 .srcline{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.srctag{display:inline-block;font-size:11.5px;font-weight:700;
-  letter-spacing:.05em;text-transform:uppercase;padding:4px 10px;
-  border-radius:999px;background:var(--plane);border:1px solid var(--border)}
-.src-sw_monsoon{background:var(--yellow);color:#0d0d0c;border-color:transparent}
-.src-easterly{background:var(--serious);color:#fff;border-color:transparent}
-.src-system{background:var(--critical);color:#fff;border-color:transparent}
-.src-thunderstorm{background:var(--warning);color:#0d0d0c;border-color:transparent}
-.src-northerly{background:var(--good);color:#fff;border-color:transparent}
-.src-thunder{background:var(--critical);color:#fff;border-color:transparent}
-.srcwind{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.srctag{font:700 15px/1.2 var(--font-ui);padding:6px 11px;border-radius:8px;
+  background:var(--accent);color:var(--on-accent)}
+.src-thunder{background:var(--warning);color:var(--surface-1)}
+.srcwind{font-size:14px;color:var(--muted)}
 
-/* Sub-points under an alert or a system row: the possibilities for ONE
-   event. Indented and rule-marked so they read as belonging to the entry
-   above rather than as further entries. */
-.apts{margin:9px 0 0;padding:0 0 0 15px;list-style:none;
-  border-left:2px solid var(--yellow);}
-.apts li{position:relative;font-size:12.5px;line-height:1.6;
-  color:var(--text-secondary);margin-bottom:6px}
-.apts li:last-child{margin-bottom:0}
-.apts li::before{content:'';position:absolute;left:-19px;top:.62em;
-  width:6px;height:2px;background:var(--yellow-deep)}
-.apts b{color:var(--text-primary);font-weight:700}
-
-/* regional outlook - who gets this system, and when */
-.regs{display:grid;gap:9px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
-.reg{background:var(--plane);border:1px solid var(--border);
-  border-left:3px solid var(--series-1);border-radius:10px;padding:10px 12px}
-/* The left edge carries model agreement, because a 13-69 mm bracket and a
-   25-40 mm one are not the same forecast and should not look the same. */
-.reg-close{border-left-color:var(--good)}
-.reg-loose{border-left-color:var(--warning)}
-.reg-wide{border-left-color:var(--critical)}
-.reg-dry{border-left-color:var(--muted);opacity:.7}
-.rgn{font-size:12px;font-weight:700;letter-spacing:.02em;margin-bottom:3px}
-.rgw{font-size:13.5px;line-height:1.4;font-variant-numeric:tabular-nums}
-.rgp{font-size:12.5px;color:var(--text-secondary);margin-top:2px;
-  font-variant-numeric:tabular-nums}
-.rgm{font-size:11px;color:var(--muted);margin-top:4px;
-  font-variant-numeric:tabular-nums}
-
-/* coldest places on the list */
-.ctiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
-.ctile{position:relative;background:var(--plane);border:1px solid var(--border);
-  border-left:4px solid var(--cold);border-radius:11px;padding:13px 14px 13px 48px}
-.crank{position:absolute;left:12px;top:15px;width:25px;height:25px;border-radius:50%;
-  background:var(--cold);color:var(--surface-1);display:grid;place-items:center;
-  font-family:var(--font-ui);font-weight:700;font-size:13px}
-.cplace{font-weight:700;font-size:14px;line-height:1.3}
-.ctemp{font-family:var(--font-ui);font-size:27px;font-weight:700;color:var(--cold);
-  line-height:1.15;margin:3px 0 2px;font-variant-numeric:tabular-nums}
-.ctile .note{font-size:12px;color:var(--text-secondary)}
-
-/* basin outlook */
-.bas{display:grid;gap:12px}
-@media(min-width:820px){ .bas{grid-template-columns:1fr 1fr} }
-.basin{background:var(--plane);border:1px solid var(--border);
-  border-left:3px solid var(--muted);border-radius:11px;padding:13px 14px}
-.basin.s-active{border-left-color:var(--critical)}
-.basin.s-developing{border-left-color:var(--warning)}
-.basin.s-watch{border-left-color:var(--series-1)}
-.basin.s-quiet{border-left-color:var(--good)}
-.bhead{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.bpin{display:inline-flex;align-items:center;justify-content:center;
-  width:20px;height:20px;border-radius:50%;background:var(--series-1);
-  color:#fff;font-size:11px;font-weight:700}
-.bname2{font-weight:700;font-size:13.5px;letter-spacing:-.01em}
-.bstat{margin-left:auto;font-size:11px;text-transform:uppercase;
-  letter-spacing:.06em;color:var(--muted);font-weight:700}
-.bline{font-size:13.5px;line-height:1.5;margin-bottom:6px}
-.bdet{font-size:12.5px;line-height:1.62;color:var(--text-secondary)}
-.bfacts{display:flex;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:12px;
-  color:var(--text-secondary);font-variant-numeric:tabular-nums}
-.bfacts b{color:var(--muted);font-weight:600}
-.blinks{margin-top:9px}
-
-/* track record */
-.tkey{display:flex;gap:15px;font-size:11.5px;color:var(--muted);margin-bottom:8px}
-.tkey i{display:inline-block;width:10px;height:10px;border-radius:3px;
-  margin-right:5px;vertical-align:-1px}
-.tkey .k-f{background:var(--series-1)}
-.tkey .k-o{background:var(--good)}
-.tkey .k-p{background:var(--muted);opacity:.5}
-.tstrip{display:flex;gap:5px;align-items:flex-end;margin:4px 0 10px;
-  overflow-x:auto;padding-bottom:4px}
-.tday{flex:1 0 26px;text-align:center;min-width:26px}
+/* ---- score, week summary, drivers, upstream ---- */
+.tkey,.skey{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;
+  color:var(--text-secondary);margin:10px 0 6px}
+.tkey i,.skey i{display:inline-block;width:12px;height:12px;border-radius:3px;
+  margin-right:6px;vertical-align:-1px}
+.k-f,.tf,.kfc{background:var(--accent)}
+.k-o,.to{background:var(--good)}
+.k-p,.to.tp,.kobs{background:var(--muted)}
+.tstrip{display:flex;gap:4px;align-items:flex-end;overflow-x:auto}
+.tday{flex:1 0 24px;text-align:center}
 .tbars{height:58px;display:flex;align-items:flex-end;justify-content:center;gap:2px}
-.tb{width:8px;border-radius:3px 3px 0 0}
-.tb.tf{background:var(--series-1)}
-.tb.to{background:var(--good)}
-.tb.to.tp{background:var(--muted);opacity:.45}
-.tday.bad .tb.to{background:var(--critical)}
-.tlab{font-size:10px;color:var(--muted);margin-top:5px}
-.tstats{display:flex;gap:10px;flex-wrap:wrap;margin:2px 0 12px}
-.tstat{background:var(--plane);border:1px solid var(--border);border-radius:9px;
-  padding:8px 11px;flex:1 1 100px}
-.tstat b{display:block;font-size:17px;font-weight:650;letter-spacing:-.01em}
-.tstat span{font-size:11px;color:var(--muted)}
-
-/* radar explainer + belts + animation */
-.rexp{margin-top:16px;border-top:1px solid var(--border);padding-top:16px}
-.rexp h3{font-size:14px;margin:0 0 10px;letter-spacing:-.01em}
-.rexp h3~h3{margin-top:22px}
-.rgrid{display:grid;gap:12px}
-@media(min-width:700px){ .rgrid{grid-template-columns:1fr 1fr} }
-.rcard{background:var(--plane);border:1px solid var(--border);border-radius:11px;
-  padding:13px 14px}
-.rname{font-weight:700;font-size:13.5px;margin-bottom:7px}
-.rname span{font-weight:500;color:var(--muted);font-size:11.5px;
-  letter-spacing:.04em;text-transform:uppercase;margin-left:5px}
-.rcard p{margin:0 0 8px;font-size:13px;line-height:1.6;color:var(--text-secondary)}
-.rcard ul{margin:0 0 8px;padding-left:17px;font-size:12.5px;line-height:1.75;
-  color:var(--text-secondary)}
-.rwarn{font-size:12.5px;line-height:1.6;color:var(--text-secondary);
-  border-left:2px solid var(--muted);padding-left:9px;margin:0}
-.rhow{margin:12px 0 0;font-size:13px;line-height:1.65;color:var(--text-secondary)}
-.rhead{font-size:13.5px;line-height:1.6;margin:0 0 11px}
-.belts{display:grid;gap:8px}
-@media(min-width:620px){ .belts{grid-template-columns:1fr 1fr} }
-.belt{background:var(--plane);border:1px solid var(--border);
-  border-left:3px solid var(--muted);border-radius:9px;padding:9px 11px}
-.belt.b-raining{border-left-color:var(--critical)}
-.belt.b-arriving{border-left-color:var(--warning)}
-.belt.b-drizzling{border-left-color:var(--series-1)}
-.belt.b-later{border-left-color:var(--series-1);opacity:.9}
-.belt.b-dry{border-left-color:var(--good);opacity:.75}
-.bname{font-size:12px;font-weight:700;letter-spacing:.01em;margin-bottom:2px}
-.bsent{font-size:12.5px;line-height:1.55;color:var(--text-secondary)}
-.ranim{margin:10px 0 0}
-.ranim svg{width:100%;height:auto;max-width:100%;color:var(--text-primary)}
-.ranim figcaption{font-size:12px;color:var(--text-secondary);margin-top:7px;
-  line-height:1.55}
-/* Label size is in SVG user units, so its on-screen size depends on how far
-   the drawing has been scaled. At 720 units wide rendered into a 300px phone
-   column, an 11-unit label lands at ~4.6 real pixels - invisible. These two
-   sizes both land near 11 real px at their respective render widths. */
-.ral{font-size:13px;fill:currentColor;opacity:.7}
-@media(max-width:700px){ .ral{font-size:26px} }
-.rbelt{opacity:.55}
-.rbelt.lit{opacity:1}
-.rbelt.lit text{font-weight:700}
-.rcell ellipse{fill:var(--series-1);opacity:.55}
-.rcell{animation-name:rdrift;animation-timing-function:linear;
-  animation-iteration-count:infinite;
-  /* Without these, transform-origin on an SVG group defaults to the canvas
-     origin (0 0), so scaleY grows the cell downward from the top of the
-     drawing and the blobs sink straight through the ground line at their
-     tallest. fill-box scales each cell about its own centre instead. */
-  transform-box:fill-box;transform-origin:50% 50%}
-.rcell.rc2{animation-delay:-2.4s}
-.rcell.rc2 ellipse{fill:var(--critical);opacity:.42}
-.rcell.rc3{animation-delay:-4.9s}
-@keyframes rdrift{
-  0%   {transform:translateX(20px) scaleY(.75); opacity:0}
-  12%  {opacity:.95}
-  62%  {transform:translateX(430px) scaleY(1.05); opacity:.95}
-  86%  {transform:translateX(560px) scaleY(1.7); opacity:.8}
-  100% {transform:translateX(650px) scaleY(.5); opacity:0}
-}
-@media (prefers-reduced-motion: reduce){
-  .rcell{animation:none;transform:translateX(300px)}
-}
-
-/* upstream driver strip */
-.ustrip{display:flex;gap:6px;align-items:flex-end;margin:14px 0 2px}
-.uday{flex:1;text-align:center;min-width:0}
-.ubar{width:100%;max-width:30px;margin:0 auto;border-radius:5px 5px 0 0;
-  background:var(--series-1)}
-.ubar.u-good{background:var(--good)}
-.ubar.u-bad{background:var(--critical)}
-.ubar.u-neu{background:var(--muted)}
-.uval{font-size:11.5px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}
-.ulab{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;
-  text-overflow:ellipsis}
-
-/* week summary */
-.summary .sbig{font-size:17px;font-weight:620;margin:0 0 6px;line-height:1.45}
-.sstrip{display:flex;gap:6px;align-items:flex-end;margin:16px 0 8px}
-.sday{flex:1;text-align:center;min-width:0}
+.tbars .tf,.tbars .to{width:9px;border-radius:3px 3px 0 0}
+.tday.bad .to{background:var(--critical)}
+.tlab,.slab{font-size:13px;color:var(--muted);margin-top:4px}
+.sstrip{display:flex;gap:6px;align-items:flex-end;margin:12px 0 4px}
+.sday{flex:1;text-align:center}
 .sbarwrap{height:78px;display:flex;align-items:flex-end;justify-content:center}
-.sbar{width:100%;max-width:34px;border-radius:5px 5px 0 0;background:var(--series-1)}
+.sbar{width:100%;max-width:34px;border-radius:4px 4px 0 0;background:var(--accent)}
 .sday.obs .sbar{background:var(--muted)}
-.sval{font-size:12px;font-weight:600;margin-top:5px;font-variant-numeric:tabular-nums}
-.slab{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.skey{display:flex;gap:16px;font-size:11.5px;color:var(--muted);margin-bottom:6px}
-.skey i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
-.skey .kobs{background:var(--muted)} .skey .kfc{background:var(--series-1)}
-.sdet{border-top:1px solid var(--border);padding-top:10px;margin-top:12px}
-.sdet>summary{cursor:pointer;font-weight:620;font-size:14px;padding:4px 0;list-style:none}
-.sdet>summary::-webkit-details-marker{display:none}
-.sdet>summary::before{content:'▸ ';color:var(--muted)}
-.sdet[open]>summary::before{content:'▾ '}
-.sdet p{color:var(--text-secondary);font-size:13.5px;line-height:1.65;margin:8px 0}
+.sval{font:700 15px/1.2 var(--font-ui);margin-top:4px}
+.sbig{font-size:16.5px;font-weight:600}
+.dgrid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.dtile{text-align:left;background:var(--raise);border:2px solid transparent;
+  border-radius:11px;padding:12px 13px;min-height:44px}
+button.dtile:hover,.dtile.sel{border-color:var(--accent)}
+.dname{font:600 15px/1.2 var(--font-ui);color:var(--text-secondary)}
+.dval{font:700 19px/1.3 var(--font-display)}
+.dsub{font-size:14px;line-height:1.4;color:var(--text-secondary)}
+.dspark{width:100%;height:22px;margin-top:7px;color:var(--accent)}
+.dtext{margin-top:12px;font-size:15px;color:var(--text-secondary);min-height:24px}
+.windybox{background:var(--raise);border-radius:11px;padding:18px;text-align:center}
+.wmsg{font-size:14.5px;color:var(--text-secondary);margin-top:10px}
+#windy{width:100%;height:420px;border-radius:10px;overflow:hidden;margin-top:12px}
+.syn{font-size:15px;color:var(--text-secondary)}
 
-/* Sam - the forecast assistant */
-.skoda{background:var(--surface-1);border:1px solid var(--border);
-  border-radius:var(--radius);padding:20px;margin-bottom:16px}
-.sk-head{display:flex;align-items:center;gap:11px;margin-bottom:4px}
-.sk-av{width:38px;height:38px;border-radius:50%;background:var(--series-1);
-  color:#fff;display:grid;place-items:center;font-size:19px;flex:none}
-.sk-name{font-weight:650;font-size:15px}
-.sk-role{font-size:12px;color:var(--muted)}
-.sk-log{max-height:340px;overflow-y:auto;margin:14px 0 12px;
-  display:flex;flex-direction:column;gap:10px;scroll-behavior:smooth}
-.sk-msg{max-width:88%;padding:10px 13px;border-radius:13px;font-size:13.5px;
-  line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
-.sk-q{align-self:flex-end;background:var(--series-1);color:#fff;
-  border-bottom-right-radius:4px}
-.sk-a{align-self:flex-start;background:var(--plane);
-  border:1px solid var(--border);border-bottom-left-radius:4px}
-.sk-a b{font-weight:640}
+/* ---- Sam ---- */
+.sk-head{display:flex;align-items:center;gap:12px}
+.sk-av{width:42px;height:42px;border-radius:50%;background:var(--accent);
+  color:var(--on-accent);display:grid;place-items:center;flex:none;
+  font:700 19px/1 var(--font-display)}
+.sk-name{font:700 17px/1.2 var(--font-display)}
+.sk-role{font-size:14px;color:var(--muted)}
+.sk-log{max-height:360px;overflow-y:auto;margin:14px 0 12px;display:flex;
+  flex-direction:column;gap:9px}
+.sk-msg{max-width:88%;padding:10px 14px;border-radius:14px;font-size:15px;
+  line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.sk-q{align-self:flex-end;background:var(--accent);color:var(--on-accent)}
+.sk-a{align-self:flex-start;background:var(--raise)}
 .sk-form{display:flex;gap:8px}
-.sk-in{flex:1;background:var(--plane);color:var(--text-primary);
-  border:1px solid var(--border);border-radius:999px;padding:12px 16px;
-  font:inherit;font-size:14px;min-height:44px}
-.sk-in:focus{outline:2px solid var(--series-1);outline-offset:-1px}
-.sk-send{background:var(--series-1);color:#fff;border:0;border-radius:999px;
-  padding:0 20px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;
-  min-height:44px}
+.sk-in{flex:1;background:var(--plane);border:1px solid var(--axis);
+  border-radius:999px;padding:0 16px;font-size:16px;min-height:46px}
 .sk-chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:11px}
-.sk-chip{background:var(--plane);border:1px solid var(--border);
-  color:var(--text-secondary);border-radius:999px;padding:7px 13px;
-  font:inherit;font-size:12.5px;cursor:pointer}
-.sk-chip:hover{color:var(--text-primary);border-color:var(--series-1)}
+.sk-chip{font-size:15px;padding:0 13px;background:var(--raise)}
 
-/* refresh bar - only rendered when served over http, never in the file build */
-.rbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  background:var(--surface-1);border:1px solid var(--border);
-  border-radius:var(--radius);padding:12px 16px;margin-bottom:16px}
-.rbtn,a.rbtn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center;background:var(--series-1);color:#fff;border:0;border-radius:999px;
-  padding:10px 20px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;
-  min-height:44px}
-.rbtn:disabled{opacity:.5;cursor:default}
-.rbtn:active{transform:scale(.98)}
-.rmsg{font-size:13px;color:var(--text-secondary);flex:1;min-width:180px}
-
-/* alerts */
-:root{ --alert-edge:rgba(11,11,11,0.18) }
-:root[data-theme="dark"]{ --alert-edge:rgba(255,255,255,0.18) }
-@media (prefers-color-scheme: dark){ :root:where(:not([data-theme="light"])){ --alert-edge:rgba(255,255,255,0.18) } }
-.alert{display:flex;gap:12px;padding:13px 0;border-bottom:1px solid var(--border)}
-.alert:last-child{border-bottom:none}
-.ai{font-size:20px;line-height:1.2;flex:none}
-.at{font-weight:620;font-size:14.5px;margin-bottom:4px}
-.ab{color:var(--text-secondary);font-size:13.5px;line-height:1.6}
-.tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.05em;
-  padding:2px 7px;border-radius:5px;vertical-align:2px;margin-right:6px;
-  background:var(--plane);border:1px solid var(--border);color:var(--text-secondary)}
-.a-critical .tag,.t-critical{background:var(--critical);color:#fff;border-color:transparent}
-.a-warning  .tag,.t-warning {background:var(--serious); color:#111;border-color:transparent}
-.a-watch    .tag,.t-watch   {background:var(--warning); color:#111;border-color:transparent}
-.t-high{background:var(--critical);color:#fff;border-color:transparent}
-.t-moderate{background:var(--warning);color:#111;border-color:transparent}
-
-/* plain day */
-.pday{display:flex;gap:13px;padding:13px 0;border-bottom:1px solid var(--border)}
-.pday:last-child{border-bottom:none}
-.pic{font-size:22px;flex:none;line-height:1.1}
-.pd{font-size:12px;color:var(--muted);margin-bottom:2px}
-.ph{font-weight:620;font-size:15px;margin-bottom:3px}
-.pt{color:var(--text-secondary);font-size:13.5px;line-height:1.6}
-.pa{font-size:13px;color:var(--text-primary);margin-top:4px;font-style:italic}
-.pc{font-size:12px;color:var(--muted);margin-top:4px}
-
-/* radar */
-.radarbar{display:flex;align-items:center;gap:10px;margin-top:16px;
-  font-size:12.5px;color:var(--text-secondary);flex-wrap:wrap}
-.rdot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
-.rdot.live{background:var(--good);animation:rpulse 2.4s ease-in-out infinite}
-.rdot.dead{background:var(--critical);animation:none}
-@keyframes rpulse{0%,100%{opacity:1}50%{opacity:.35}}
-.radar-fallback{background:var(--plane);border:1px solid var(--border);
-  border-radius:10px;padding:16px;font-size:13px;color:var(--text-secondary);
-  line-height:1.6}
-.radar{display:grid;gap:14px;margin-top:14px}
-@media(min-width:700px){ .radar{grid-template-columns:1fr 1fr} }
-.radar figure{margin:0}
-.radar img{width:100%;border-radius:10px;border:1px solid var(--border);background:#000}
-.radar figcaption{font-size:12px;color:var(--text-secondary);margin-top:6px;line-height:1.5}
-.qs{margin:0 0 4px;padding-left:20px;color:var(--text-secondary);font-size:13.5px;line-height:1.8}
-.qs.qa{line-height:1.5}
-.qs.qa>li{margin-bottom:12px;color:var(--text-primary)}
-.qaa{color:var(--text-secondary);font-size:13.5px;line-height:1.65;margin-top:3px}
-.sysrow{padding:12px 0;border-bottom:1px solid var(--border)}
-.sysrow:last-child{border-bottom:none}
-
-#tip{
-  position:fixed;pointer-events:none;opacity:0;transition:opacity .1s;
-  background:var(--text-primary);color:var(--surface-1);border-radius:8px;
-  padding:7px 10px;font-size:12.5px;line-height:1.45;z-index:50;white-space:nowrap;
-  box-shadow:0 4px 14px rgba(0,0,0,.18);
+#tip{position:fixed;pointer-events:none;opacity:0;background:var(--text-primary);
+  color:var(--surface-1);border-radius:8px;padding:7px 11px;font-size:14px;
+  line-height:1.4;z-index:50;max-width:280px}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .scene .drops{display:none}
+  .rcell{transform:translateX(300px)}
 }
-.hit{fill:transparent;cursor:pointer}
-/* ---- finish -----------------------------------------------------------
-   Placed last on purpose: everything here is meant to win on source order
-   over the component rules above it.
-
-   The page had the right structure and not enough resolution - flat card
-   edges, no entrance, and one accent doing every job at once. */
-
-/* A hairline of the brand colour across the top of every card. One
-   pseudo-element, and it is most of what separates a panel from a box.
-   It carries its own radius rather than relying on overflow:hidden, because
-   clipping the card would cut the SVG labels that legitimately sit outside
-   their viewBox. */
-.card::before,.skoda::before{
-  content:'';position:absolute;inset:0 0 auto 0;height:2px;
-  border-radius:var(--radius) var(--radius) 0 0;
-  background:linear-gradient(90deg,var(--yellow) 0%,var(--yellow-deep) 22%,
-             var(--mood) 44%,transparent 80%);
-}
-
-/* Entrance. Cards are injected by script, so this fires as each is inserted
-   and the page assembles itself rather than appearing all at once. The
-   stagger stops after five steps: a long stagger on a long page just makes
-   the reader wait for content they can already see the top of. */
-@keyframes cardin{
-  from{opacity:0;transform:translateY(10px)}
-  to{opacity:1;transform:none}
-}
-.card,.skoda,.rbar{animation:cardin .5s var(--ease) both}
-#app>*:nth-child(2){animation-delay:.05s}
-#app>*:nth-child(3){animation-delay:.10s}
-#app>*:nth-child(4){animation-delay:.15s}
-#app>*:nth-child(5){animation-delay:.20s}
-#app>*:nth-child(n+6){animation-delay:.25s}
-
-/* Hover lift. Pointer-only, so it never sticks as a stuck state on touch. */
-@media (hover:hover){
-  .card{transition:transform .22s var(--ease),box-shadow .22s var(--ease),
-        border-color .22s var(--ease)}
-  .card:hover{transform:translateY(-2px);border-color:var(--yellow-deep);
-    box-shadow:0 2px 4px rgba(0,0,0,.07),0 22px 44px -26px rgba(0,0,0,.55)}
-}
-
-/* The heading marker becomes a yellow-to-mood gradient, so the accent still
-   tracks the forecast while the brand colour stays constant at the top. */
-.card>h2:first-child::before{
-  width:4px;height:15px;border-radius:1px;
-  background:linear-gradient(180deg,var(--yellow) 0%,var(--mood) 100%);
-}
-
-/* Header: a highlight that travels the bottom rule once, then waits. Long
-   pause on purpose - a continuous sweep is a marquee, an occasional one
-   reads as a live instrument. */
-header{position:relative;border-bottom:2px solid var(--border)}
-header::after{
-  content:'';position:absolute;left:0;right:0;bottom:-2px;height:2px;
-  background:linear-gradient(90deg,transparent 0%,var(--yellow) 16%,
-             var(--yellow-hi) 27%,transparent 46%);
-  background-size:240% 100%;
-  animation:sweep 9s var(--ease) infinite;
-}
-@keyframes sweep{
-  0%{background-position:-70% 0}
-  36%{background-position:170% 0}
-  100%{background-position:170% 0}
-}
-
-/* Most of the page's extra colour now lives on edges rather than in fills,
-   which is how a saturated accent stays usable behind this much text. */
-.tile{border-left:3px solid var(--yellow)}
-.tstat{border-left:3px solid var(--series-1)}
-.dtile.d-neu{border-left-color:var(--yellow-deep)}
-
-/* Links. Ink text with a yellow underline is the accessible way to use a
-   colour that cannot carry text weight on a light ground - the old
-   a{color:var(--series-1)} put #e0a800 text on near-white at 2.1:1. */
-a{color:var(--text-primary);text-decoration-color:var(--yellow-deep);
-  text-decoration-thickness:2px;text-underline-offset:3px;
-  transition:text-decoration-color .18s var(--ease)}
-a:hover{text-decoration-color:var(--yellow)}
-.lk b{color:var(--amber-ink)}
-.tabs button[aria-selected="true"]{background:var(--yellow);color:#0d0d0c;
-  font-weight:700}
-.rbtn,a.rbtn{background:var(--yellow);color:#0d0d0c;font-weight:700;
-  letter-spacing:.04em}
-.sk-av,.bpin{background:var(--yellow);color:#0d0d0c}
-.sk-q{background:var(--yellow);color:#0d0d0c}
-.sk-send{background:var(--yellow);color:#0d0d0c;font-weight:700}
-
-/* Tables: the header row earns a tinted ground now that it is set in the
-   squared face, and rows respond to the pointer. */
-thead th{background:color-mix(in srgb,var(--yellow) 14%,transparent)}
-tbody tr{transition:background-color .15s var(--ease)}
-@media (hover:hover){
-  tbody tr:hover{background:color-mix(in srgb,var(--yellow) 8%,transparent)}
+@media(prefers-reduced-motion:no-preference){
 }
 </style>
 </head>
 <body>
-<div class="sky" id="sky" aria-hidden="true"></div>
-<div class="wrap" id="app"></div>
+<div id="app"></div>
 <div id="tip"></div>
 
 <script>
@@ -1168,21 +861,36 @@ let VIEW = DAILY.page === 'weekly' ? 'week' : 'today';
 function storeGet(k){ try { return localStorage.getItem(k); } catch (e) { return null; } }
 function storeSet(k, v){ try { localStorage.setItem(k, v); } catch (e) { /* no-op */ } }
 
-const saved = storeGet('wx-theme');
+/* The season's colours are the look of this page, so it opens in daylight
+   whatever the device is set to; the button switches to the night version and
+   is remembered. Inside claude.ai the host's own theme is followed instead. */
+const saved = storeGet('wx-theme') || (DAILY.artifact ? null : 'light');
 if (saved) document.documentElement.setAttribute('data-theme', saved);
 
-/* Tint the page from the day being shown. Derived from the IMD band, so it
-   tracks the actual forecast rather than a guess at "nice weather". */
+/* ---------- which season colours the page -------------------------------
+   Sky blue in winter, dark grey in the monsoon, yellow under clear skies.
+   Python sends the diagnosed season. In the months between, conditions
+   decide: a wet day is the monsoon's grey, a clear one is summer's yellow. */
+function seasonKey(){
+  const p = [D, DAILY, WEEKLY].find(x => x && x.seasonKey);
+  if (p) return p.seasonKey;
+  const s = String(D.season || '').toLowerCase();          // older payloads
+  return /winter/.test(s) ? 'winter' : /southwest/.test(s) ? 'monsoon'
+       : /pre-/.test(s) ? 'pre_monsoon' : 'post_monsoon';
+}
+function wetToday(){
+  if (D.page !== 'weekly') return (D.rainMedian || 0) >= 2.5 || (D.probability || 0) >= 50;
+  const home = places().find(p => p.home);
+  const r = home && home.days[0] && home.days[0].rain;
+  return !!r && r[0] >= 2.5;
+}
+function season(){
+  const k = seasonKey();
+  if (k === 'winter' || k === 'monsoon') return k;
+  return wetToday() ? 'monsoon' : 'summer';
+}
 function applyMood(){
-  const days = (DAILY && DAILY.plainWeek) || (WEEKLY && WEEKLY.plainWeek) || [];
-  const head = (days[0] && days[0].headline || '').toLowerCase();
-  let mood = 'light';
-  if (/^(dry|mostly dry)/.test(head)) mood = 'sunny';
-  else if (/very heavy|extremely heavy/.test(head)) mood = 'severe';
-  else if (/heavy/.test(head)) mood = 'heavy';
-  else if (/moderate/.test(head)) mood = 'wet';
-  else if (/light/.test(head)) mood = 'light';
-  document.documentElement.setAttribute('data-wx', mood);
+  document.documentElement.setAttribute('data-season', season());
 }
 function toggleTheme(){
   const cur = document.documentElement.getAttribute('data-theme')
@@ -1206,8 +914,8 @@ const subList = pts => (pts && pts.length)
 const nn = v => (v === null || v === undefined) ? '--' : v;
 
 const tip = document.getElementById('tip');
-function showTip(e, html){
-  tip.innerHTML = html; tip.style.opacity = 1;
+function showTip(e, text){
+  tip.textContent = text; tip.style.opacity = 1;
   const r = tip.getBoundingClientRect();
   let x = e.clientX + 14, y = e.clientY - r.height - 10;
   if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
@@ -1216,171 +924,41 @@ function showTip(e, html){
 }
 function hideTip(){ tip.style.opacity = 0; }
 
-/* ---------- column chart (magnitude over time, single series) ---------- */
+/* ---------- small charts, drawn as HTML so their text stays readable at any
+   width. Each takes the same row shape: {v, label, tip, fill}. ---------- */
+const fmt1 = v => v >= 10 ? v.toFixed(0) : v.toFixed(1);
+
 function columns(rows, opts){
-  const W = 980, H = 190, PT = 22, PB = 26, PL = 34, PR = 8;
   const max = Math.max(opts.max || 0, ...rows.map(r => r.v), 0.1);
-  const n = rows.length;
-  const band = (W - PL - PR) / n;
-  // Bars capped at 24px, with a 2px surface gap between neighbours.
-  const bw = Math.max(3, Math.min(24, band - 2));
-  const y = v => H - PB - (v / max) * (H - PT - PB);
-
-  let g = '';
-  // recessive gridlines + ticks
-  const steps = 4;
-  for (let i = 0; i <= steps; i++){
-    const v = max * i / steps, yy = y(v);
-    g += `<line class="gl" x1="${PL}" x2="${W-PR}" y1="${yy}" y2="${yy}"/>`;
-    g += `<text class="tick" x="${PL-7}" y="${yy+3.5}" text-anchor="end">${
-      v >= 10 ? v.toFixed(0) : v.toFixed(1)}</text>`;
-  }
-  g += `<line class="base" x1="${PL}" x2="${W-PR}" y1="${H-PB}" y2="${H-PB}"/>`;
-
-  rows.forEach((r, i) => {
-    const cx = PL + band * i + band / 2;
-    const x = cx - bw / 2;
-    const hh = Math.max(0, H - PB - y(r.v));
-    if (r.v > 0){
-      // 4px rounded data-end, square at the baseline
-      const rr = Math.min(4, bw / 2, hh);
-      const fill = r.fill || 'var(--series-1)';
-      g += `<path d="M${x},${H-PB} L${x},${H-PB-hh+rr} Q${x},${H-PB-hh} ${x+rr},${H-PB-hh}
-        L${x+bw-rr},${H-PB-hh} Q${x+bw},${H-PB-hh} ${x+bw},${H-PB-hh+rr}
-        L${x+bw},${H-PB} Z" fill="${fill}"/>`;
-    }
-    if (r.label) g += `<text class="tick" x="${cx}" y="${H-PB+15}" text-anchor="middle">${esc(r.label)}</text>`;
-    g += `<rect class="hit" x="${PL+band*i}" y="${PT-10}" width="${band}" height="${H-PT-PB+20}"
-      data-tip="${esc(r.tip)}"/>`;
-  });
-
-  // label only the extreme, never every bar
-  const peak = rows.reduce((a,b) => b.v > a.v ? b : a, rows[0] || {v:0});
-  if (peak && peak.v > 0){
-    const pi = rows.indexOf(peak);
-    const cx = PL + band * pi + band / 2;
-    g += `<text class="vlab" x="${cx}" y="${y(peak.v)-7}" text-anchor="middle">${
-      peak.v >= 10 ? peak.v.toFixed(0) : peak.v.toFixed(1)}${opts.unit||''}</text>`;
-  }
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria||'')}">${g}</svg>`;
+  const peak = rows.reduce((a, b) => b.v > a.v ? b : a, rows[0] || {v:0});
+  return `<div class="cols hr" role="img" aria-label="${esc(opts.aria || '')}">
+    ${rows.map(r => `<div data-tip="${esc(r.tip)}">
+      <span class="cv">${r === peak && r.v > 0 ? fmt1(r.v) : ''}</span>
+      <i style="height:${(r.v / max * 78).toFixed(1)}%${r.fill ? `;background:${r.fill}` : ''}"></i>
+      <span class="cl">${esc(r.label || '')}</span></div>`).join('')}</div>`;
 }
 
-/* ---------- donut: share of a day's rain by time of day ----------------
-   A pie/donut is only defensible for part-to-whole, at a glance, with few
-   segments - which is exactly this: five ordered slices of one day's rain.
-   It is NOT used for the nine-area comparison, where the values are close and
-   numerous and a bar chart reads far better.
-   The slices are an ORDERED ramp (dawn -> night), not categorical hues, and
-   every value is repeated in the table beneath so nothing is gated behind
-   colour or a hover. */
-function donut(rows, opts){
-  const W = 460, H = 260, cx = 130, cy = 130, r = 96, inner = 58;
-  const total = rows.reduce((a, b) => a + b.v, 0);
-  if (total <= 0){
-    return `<p class="sub">No rain to break down for this day.</p>`;
-  }
-
-  let a0 = -Math.PI / 2, g = '';
-  const GAP = 0.016;                       // surface gap between slices, in rad
-
-  rows.forEach((r0, i) => {
-    const frac = r0.v / total;
-    if (frac <= 0) return;
-    const a1 = a0 + frac * Math.PI * 2;
-    const s = a0 + GAP / 2, e = Math.max(s, a1 - GAP / 2);
-    const large = (e - s) > Math.PI ? 1 : 0;
-    const p = (rad, radius) => [cx + radius * Math.cos(rad), cy + radius * Math.sin(rad)];
-    const [x1, y1] = p(s, r), [x2, y2] = p(e, r);
-    const [x3, y3] = p(e, inner), [x4, y4] = p(s, inner);
-    g += `<path d="M${x1},${y1} A${r},${r} 0 ${large} 1 ${x2},${y2}
-      L${x3},${y3} A${inner},${inner} 0 ${large} 0 ${x4},${y4} Z"
-      fill="${r0.fill}"/>`;
-    g += `<rect class="hit" x="0" y="0" width="${W}" height="${H}"
-      style="pointer-events:none"/>`;
-    a0 = a1;
-  });
-
-  // Hero figure in the hole - the number the chart is actually about.
-  g += `<text x="${cx}" y="${cy - 4}" text-anchor="middle"
-     style="font-size:26px;font-weight:660;fill:var(--text-primary)">${total.toFixed(0)}</text>`;
-  g += `<text x="${cx}" y="${cy + 15}" text-anchor="middle"
-     style="font-size:11px;fill:var(--muted)">mm total</text>`;
-
-  // Legend: identity never rests on colour alone.
-  rows.forEach((r0, i) => {
-    const y = 26 + i * 21;
-    const pct = total ? (r0.v / total * 100) : 0;
-    g += `<rect x="266" y="${y - 9}" width="11" height="11" rx="3" fill="${r0.fill}"/>`;
-    g += `<text x="284" y="${y}" style="font-size:12px;fill:var(--text-primary)">${esc(r0.label)}</text>`;
-    g += `<text x="${W - 6}" y="${y}" text-anchor="end"
-       style="font-size:12px;fill:var(--text-secondary);font-variant-numeric:tabular-nums">${r0.v.toFixed(1)} mm · ${pct.toFixed(0)}%</text>`;
-  });
-
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria || '')}">${g}</svg>`;
-}
-
-/* ---------- heatmap: week x time of day -------------------------------- */
-function heatmap(days, parts, cells, opts){
-  const W = 980, LEFT = 96, TOP = 26, CH = 34, PAD = 4;
-  const H = TOP + parts.length * CH + 16;
-  const colW = (W - LEFT - 8) / days.length;
-  const max = Math.max(...cells.flat(), 0.1);
-  let g = '';
-
-  days.forEach((d, i) => {
-    g += `<text class="tick" x="${LEFT + colW * i + colW / 2}" y="${TOP - 10}"
-       text-anchor="middle">${esc(d)}</text>`;
-  });
-
-  parts.forEach((p, r) => {
-    const y = TOP + r * CH;
-    g += `<text class="tick" x="${LEFT - 10}" y="${y + CH / 2 + 4}"
-       text-anchor="end">${esc(p)}</text>`;
-    days.forEach((d, c) => {
-      const v = cells[r][c] || 0;
-      const t = Math.min(1, v / max);
-      // One hue, light->dark. Opacity carries magnitude against the surface,
-      // so it reads correctly in both themes without a second palette.
-      const op = v <= 0.05 ? 0 : 0.14 + t * 0.86;
-      const x = LEFT + colW * c;
-      g += `<rect x="${x + PAD / 2}" y="${y + PAD / 2}"
-         width="${colW - PAD}" height="${CH - PAD}" rx="5"
-         fill="var(--series-1)" fill-opacity="${op.toFixed(3)}"/>`;
-      if (v <= 0.05){
-        g += `<rect x="${x + PAD / 2}" y="${y + PAD / 2}"
-           width="${colW - PAD}" height="${CH - PAD}" rx="5"
-           fill="none" stroke="var(--grid)"/>`;
-      }
-      g += `<rect class="hit" x="${x}" y="${y}" width="${colW}" height="${CH}"
-         data-tip="${esc(d + ' ' + p + ' — ' + v.toFixed(1) + ' mm')}"/>`;
-    });
-  });
-
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria || '')}">${g}</svg>`;
-}
-
-/* ---------- horizontal bars ---------- */
 function hbars(rows, opts){
-  const W = 980, RH = 34, PL = opts.labelWidth || 168, PR = 62;
-  const H = rows.length * RH + 12;
   const max = Math.max(...rows.map(r => r.v), 0.1);
-  let g = '';
-  rows.forEach((r, i) => {
-    const y = i * RH + 6;
-    const bh = Math.min(24, RH - 12);
-    const len = Math.max(0, (r.v / max) * (W - PL - PR));
-    const rr = Math.min(4, bh / 2, len);
-    g += `<text class="tick" x="0" y="${y+bh/2+4}" style="fill:var(--text-primary);font-size:12.5px">${esc(r.label)}</text>`;
-    if (r.sub) g += `<text class="tick" x="${PL-10}" y="${y+bh/2+4}" text-anchor="end">${esc(r.sub)}</text>`;
-    if (len > 0){
-      g += `<path d="M${PL},${y} L${PL+len-rr},${y} Q${PL+len},${y} ${PL+len},${y+rr}
-        L${PL+len},${y+bh-rr} Q${PL+len},${y+bh} ${PL+len-rr},${y+bh} L${PL},${y+bh} Z"
-        fill="${r.fill || 'var(--series-1)'}"/>`;
-    }
-    g += `<text class="vlab" x="${PL+len+9}" y="${y+bh/2+4}">${esc(r.valLabel)}</text>`;
-    g += `<rect class="hit" x="0" y="${y-4}" width="${W}" height="${RH}" data-tip="${esc(r.tip)}"/>`;
-  });
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.aria||'')}">${g}</svg>`;
+  return `<div class="hb" role="img" aria-label="${esc(opts.aria || '')}">
+    ${rows.map(r => `<div data-tip="${esc(r.tip)}">
+      <span>${esc(r.label)}${r.sub ? ` <span class="s">${esc(r.sub)}</span>` : ''}</span>
+      <span class="t"><i style="width:${(r.v / max * 100).toFixed(1)}%;background:${r.fill || 'var(--accent)'}"></i></span>
+      <span class="q">${esc(r.valLabel)}</span></div>`).join('')}</div>`;
+}
+
+function heatmap(days, parts, cells, opts){
+  const max = Math.max(...cells.flat(), 0.1);
+  return `<div class="scroll"><div class="hm" role="img" aria-label="${esc(opts.aria || '')}"
+      style="grid-template-columns:86px repeat(${days.length},minmax(38px,1fr))">
+    <span class="h"></span>${days.map(d => `<span class="h">${esc(d)}</span>`).join('')}
+    ${parts.map((p, r) => `<span class="h">${esc(p)}</span>` + days.map((d, c) => {
+      const v = cells[r][c] || 0, t = v / max;
+      const bg = v <= 0.05 ? 'none'
+        : `color-mix(in oklab,var(--accent) ${Math.round(14 + t * 86)}%,var(--surface-1))`;
+      return `<span class="c" style="background:${bg}${t > 0.55 ? ';color:var(--on-accent)' : ''}"
+        data-tip="${esc(d + ' ' + p + ' — ' + v.toFixed(1) + ' mm')}">${v <= 0.05 ? '' : fmt1(v)}</span>`;
+    }).join('')).join('')}</div></div>`;
 }
 
 function meter(rank){
@@ -1389,476 +967,495 @@ function meter(rank){
   return s + '</div>';
 }
 
-/* ---------- weekly layout ---------- */
-  /* Both pages carry this now. The Bay of Bengal is the engine behind
-     any northeast-monsoon rain that reaches Maharashtra - the moisture
-     crosses the peninsula from there - so once the NEM flow is
-     established the daily page needs it as much as the weekly one.
-     KNOWLEDGE.md s2b has the geography. */
-  function basinsHtml(){
-    if (!(D.basins && D.basins.length)) return "";
-    const nem = D.monsoonState && D.monsoonState.state === "northeast";
-    let h = "";
-      h += `<div class="card"><h2>Where this week's lows form</h2>
-        <p class="sub" style="margin:-6px 0 14px">Arabian Sea or Bay of Bengal —
-          and what each would mean here.</p>
-        <div class="bas">` +
-        D.basins.map(b => `<div class="basin s-${esc(b.status)}">
-          <div class="bhead">
-            <span class="bpin">${b.basin === 'Arabian Sea' ? 'W' : 'E'}</span>
-            <span class="bname2">${esc(b.basin)}</span>
-            <span class="bstat">${esc(b.status)}</span>
-          </div>
-          <div class="bline">${mdBold(b.headline)}</div>
-          <div class="bdet">${mdBold(b.detail)}</div>
-          ${b.closestKm != null ? `<div class="bfacts">
-            ${b.genesis ? `<span><b>Forms</b> ${esc(b.genesis)}</span>` : '<span><b>Already present</b></span>'}
-            <span><b>Depth</b> ${b.depth} hPa</span>
-            <span><b>Closest</b> ${b.closestKm.toLocaleString()} km</span>
-          </div>` : ''}
-          <div class="blinks">
-            <a class="lk" href="${esc(b.windyPressure)}" target="_blank" rel="noopener">
-              <b>Live pressure on Windy</b><span>Closed isobars are the thing to look for.</span></a>
-            <a class="lk" href="${esc(b.windyWind)}" target="_blank" rel="noopener">
-              <b>Live 850 hPa wind</b><span>A closed circulation shows here before the pressure field.</span></a>
-          </div>
-        </div>`).join('') +
-        `</div>
-        <div class="quote">Windy is the eye check; the numbers here come from
-          ECMWF via Open-Meteo. Windy's free point API returns deliberately
-          scrambled values, so it is never used as a data source on this page.</div>
-      </div>`;
-    if (nem) h += `<div class="warn">The northeast monsoon flow is
-      established, so the <b>Bay of Bengal</b> is the basin that matters
-      now: its moisture crosses the peninsula to reach us, and a Bay low
-      tracking west is the usual way northeast-monsoon rain gets far
-      enough north to touch the MMR at all. A quiet Bay in October means
-      a dry fortnight here whatever the Arabian Sea is doing.</div>`;
-    return h;
-  }
+const more = (title, body) => body
+  ? `<details class="more"><summary>${esc(title)}</summary><div>${body}</div></details>` : '';
+const pill = (tone, text) =>
+  `<span class="pill ${tone}"><span class="dot"></span>${esc(text)}</span>`;
+const kpi = (v, text, word) =>
+  `<div class="kpi"><b${word ? ' class="w"' : ''}>${v}</b><span>${text}</span></div>`;
 
-/* ---- the coldest places on the list ----
-   Shared by both pages, computed once in thermal.coldest_places so they give
-   the same answer. The top three are nearly always altitude - Matheran, the
-   ghat stations, the Pune plateau - which is worth knowing for anyone going
-   up and says nothing to someone in Dombivli, so the coldest place in the
-   lowland belt sits underneath. Places a fraction of a degree apart are
-   called level rather than ranked. */
+/* ---------- what is selected ---------- */
+const S = {day:0, tile:null, span:'day', table:false, panel:null, at:null};
+const W = {day:-1, tile:'low', zone:'all', place:null, panel:null};
+
+const dashDays = () => (D.dash && D.dash.days) || [];
+const places = () => (D.dash && D.dash.places) || [];
+/* "1 Jan" + "Fri" -> "Fri 01 Jan", the label every other list in the payload
+   uses, so a day can be looked up in any of them. */
+const dayLab = d => d.dow + ' ' + d.date.padStart(6, '0');
+const forDay = (list, d) => (d && d.date && (list || []).find(x => x.day === dayLab(d))) || null;
+const has = v => v !== null && v !== undefined;
+const deg = v => has(v) ? Math.round(v) + '°' : '–';
+const span = (s, u) => !s || s[1] === null ? ''
+  : Math.round(s[1]) === Math.round(s[2]) ? `models agree on ${Math.round(s[1])}${u}`
+  : `models ${Math.round(s[1])}–${Math.round(s[2])}${u}`;
+
+/* The date in India, whatever the reader's own clock says. */
+function istToday(){
+  return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+}
+function startDay(){
+  const i = dashDays().findIndex(d => d.iso === istToday());
+  return i < 0 ? 0 : i;
+}
+
+/* ---------- the banner's picture ---------------------------------------
+   The flat-topped hills east of Kalyan under the season's sky. Rain falls in
+   it only on a day the models give rain. */
+function cloudSvg(){
+  return `<svg viewBox="0 0 130 66" aria-hidden="true"><path fill="currentColor"
+    d="M18 62 Q18 44 34 42 Q39 25 58 26 Q74 20 84 34 Q104 33 106 50 Q120 52 118 62 Z"/></svg>`;
+}
+function buildSky(){
+  const sky = document.getElementById('sky');
+  if (!sky) return;
+  const s = season();
+  let wet = 0;
+  if (D.page === 'weekly'){
+    const home = places().find(p => p.home);
+    wet = home ? Math.max(0, ...(W.day < 0 ? home.days : [home.days[W.day]])
+      .map(x => x.rain ? x.rain[0] : 0)) : 0;
+  } else {
+    const d = dashDays()[S.day];
+    wet = d && d.rain ? d.rain[0] : (D.rainMedian || 0);
+  }
+  const clouds = wet >= 2.5 ? 6 : s === 'monsoon' ? 5 : 2;
+  let h = '<div class="disc"></div>';
+  for (let i = 0; i < clouds; i++){
+    h += `<div class="cloud" style="width:${150 + (i * 53) % 130}px;left:${clouds > 2 ? (i * 37 + 30) % 96 : 62 + i * 23}%;
+      top:${6 + (i * 29) % 74}px;animation-duration:${26 + i * 7}s">${cloudSvg()}</div>`;
+  }
+  if (wet >= 2.5){
+    const n = wet >= 64.5 ? 110 : wet >= 15.6 ? 70 : 34;
+    h += '<div class="drops">' + Array.from({length:n}, (_, i) =>
+      `<i style="left:${(i * 61.8) % 100}%;height:${12 + i % 13}px;
+        animation-duration:${(0.7 + (i % 7) * 0.09).toFixed(2)}s;
+        animation-delay:-${((i * 0.37) % 1.3).toFixed(2)}s"></i>`).join('') + '</div>';
+  }
+  h += `<svg class="ridge" viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true">
+    <path class="r1" d="M0 160V92L90 72 170 90 250 46 262 40 318 40 336 62 410 70 520 96
+      640 64 704 24 716 18 760 18 778 50 860 78 960 60 1040 34 1092 34 1200 80V160Z"/></svg>`;
+  if (s === 'winter') h += '<div class="haze"></div>';
+  h += `<svg class="ridge" viewBox="0 0 1200 160" preserveAspectRatio="none" aria-hidden="true">
+    <path class="r2" d="M0 160V122L140 108 260 124 420 100 560 126 700 112 830 128 980 104
+      1090 120 1200 108V160Z"/></svg>`;
+  sky.innerHTML = h;
+}
+
+/* ---------- the main chart ---------------------------------------------
+   One line per model - never their mean - on one axis. The readout above it
+   is the legend and the tooltip at once: it names each line and gives its
+   value at the hour under the pointer, so nothing is hidden behind a hover
+   that a thumb cannot make. */
+const DASHES = ['', '7 4', '2 4'];
+const CH = {
+  temp: {t:'Temperature', u:'°C', dp:1,
+    n:'Three models, never averaged. Dashed marks show the normal high and low for the date, from ten years of ERA5.'},
+  feels: {t:'Feels like', u:'°C', dp:1, refs:[[41, "IMD's danger band, 41°"]],
+    n:'Heat index: temperature and humidity in the shade. Direct sun makes it worse, a sea breeze takes some back.'},
+  gust: {t:'Wind gusts', u:' kmph', dp:0, zero:true, refs:[[35, "IMD's advisory, 35 kmph"]],
+    n:'The strongest gust in each hour. A squall under a thunderstorm can beat any of these.'},
+  gap: {t:'Air to dew point gap', u:'°C', dp:1, zero:true, refs:[[2.2, 'mist'], [1, 'fog']], low:true,
+    n:'How far the air is from saturation. Fog needs about 1° or less, with light wind and a clear sky; mist about 2.2°. GFS runs dry at dawn here and ICON runs damp, so look at who is saying it.'},
+  rain: {t:'Rain rate', u:' mm/h', dp:1, zero:true, min:2,
+    n:'A 25 km grid spreads a shower over the whole box, so a short burst can be far heavier than this line.'},
+  rh: {t:'Humidity', u:'%', dp:0, fix:[0, 100], n:'Relative humidity two metres above the ground.'},
+  pm25: {t:'Fine particles, PM2.5', u:' µg/m³', dp:0, zero:true, one:'CAMS model', refs:[[60, "India's 24-hour limit, 60"]],
+    n:'Modelled on a grid about 40 km wide, not read from a station. One roadside or one fire will not show.'},
+};
+const keyLine = i => `<svg viewBox="0 0 26 8" aria-hidden="true"><path d="M0 4H26"
+  stroke="var(--m${i + 1})" stroke-width="3" stroke-dasharray="${DASHES[i]}"/></svg>`;
+
+function chartSeries(metric){
+  const H = D.dash.hours, c = CH[metric];
+  if (c.one) return [{name:c.one, v:H[metric] || []}];
+  return (H[metric] || []).map((v, i) => ({name:H.models[i], v}));
+}
+function hourLab(i){
+  const d = dashDays()[Math.floor(i / 24)];
+  const hh = String(i % 24).padStart(2, '0') + ':00';
+  return d ? d.dow + ' ' + hh : hh;
+}
+function setRead(metric, ser, i, why){
+  const el = document.getElementById('read'), c = CH[metric];
+  if (el) el.innerHTML = `<span class="when">${esc(hourLab(i))}${why
+      ? `<br><span class="muted">${esc(why)}</span>` : ''}</span>` +
+    ser.map((s, k) => `<span>${keyLine(k)}${esc(s.name)}
+      <b>${has(s.v[i]) ? s.v[i].toFixed(c.dp) + esc(c.u) : 'no data'}</b></span>`).join('');
+}
+
+function drawChart(){
+  const box = document.getElementById('plot');
+  if (!box || !D.dash || !D.dash.hours) return;
+  const metric = tiles().find(t => t.id === S.tile).metric;
+  const c = CH[metric], H = D.dash.hours, ser = chartSeries(metric);
+  const from = S.span === 'day' ? S.day * 24 : 0;
+  const to = S.span === 'day' ? Math.min(H.n - 1, from + 24) : H.n - 1;
+  const d = dashDays()[S.day];
+  document.getElementById('ctitle').textContent =
+    c.t + (S.span === 'day' ? ', ' + d.dow + ' ' + d.date : ', all seven days');
+  document.getElementById('cnote').textContent = c.n;
+  if (S.table){ box.innerHTML = chartTable(ser, c, from, to); return; }
+
+  const vals = ser.flatMap(s => s.v.slice(from, to + 1)).filter(has);
+  if (!vals.length){ box.innerHTML = '<p class="sub">No data for this day.</p>'; return; }
+  const W0 = Math.max(260, box.clientWidth), H0 = W0 < 560 ? 230 : 290;
+  const PL = 38, PR = 10, PT = 24, PB = 26;
+
+  const refs = (c.refs || []).slice();
+  if (metric === 'temp' && S.span === 'day'){
+    const th = D.thermal && D.thermal.days && forDay(D.thermal.days, d);
+    if (th && has(th.depMax)) refs.push([th.tmax - th.depMax, 'normal high']);
+    if (th && has(th.depMin)) refs.push([th.tmin - th.depMin, 'normal low']);
+  }
+  let lo = c.fix ? c.fix[0] : c.zero ? 0 : Math.min(...vals);
+  let hi = c.fix ? c.fix[1] : Math.max(...vals, c.min || 0);
+  // A reference line earns its place only when the data comes near it.
+  const near = refs.filter(r => r[0] <= hi + (hi - lo) * 0.45 && r[0] >= lo - (hi - lo) * 0.45);
+  if (!c.fix){
+    near.forEach(r => { hi = Math.max(hi, r[0]); if (!c.zero) lo = Math.min(lo, r[0]); });
+    const raw = (hi - lo) || 1;
+    const step = [0.5, 1, 2, 5, 10, 20, 50, 100].find(s => raw / s <= 5) || 200;
+    lo = c.zero ? 0 : Math.floor(lo / step) * step;
+    hi = Math.ceil((hi + raw * 0.03) / step) * step;
+  }
+  const step = c.fix ? 25 : [0.5, 1, 2, 5, 10, 20, 50, 100].find(s => (hi - lo) / s <= 6) || 200;
+  const X = i => PL + (i - from) / (to - from) * (W0 - PL - PR);
+  const Y = v => H0 - PB - (v - lo) / (hi - lo) * (H0 - PT - PB);
+
+  let g = '';
+  for (let v = lo; v <= hi + 1e-6; v += step)
+    g += `<line class="gl" x1="${PL}" x2="${W0 - PR}" y1="${Y(v)}" y2="${Y(v)}"/>
+      <text class="tick" x="${PL - 7}" y="${Y(v) + 5}" text-anchor="end">${+v.toFixed(1)}</text>`;
+  if (S.span === 'day'){
+    const every = W0 < 560 ? 6 : 3;
+    for (let i = from; i <= to; i += every)
+      g += `<text class="tick" x="${X(i)}" y="${H0 - 7}" text-anchor="${
+        i === from ? 'start' : i === to ? 'end' : 'middle'}">${String((i - from) % 24).padStart(2, '0')}:00</text>`;
+  } else dashDays().forEach((q, k) => {
+    g += `<line class="${k ? 'gl' : 'base'}" x1="${X(k * 24)}" x2="${X(k * 24)}" y1="${PT}" y2="${H0 - PB}"/>
+      <text class="tick" x="${X(k * 24 + 12)}" y="${H0 - 7}" text-anchor="middle">${esc(q.dow)}</text>`;
+  });
+  near.forEach(r => {
+    g += `<line x1="${PL}" x2="${W0 - PR}" y1="${Y(r[0])}" y2="${Y(r[0])}"
+        stroke="var(--text-secondary)" stroke-width="1.5" stroke-dasharray="3 5"/>
+      <text class="reflab" x="${W0 - PR}" y="${Y(r[0]) - 6}" text-anchor="end">${esc(r[1])}</text>`;
+  });
+  const now = (Date.now() - Date.parse(H.start + ':00+05:30')) / 3600e3;
+  if (now > from && now < to)
+    g += `<line x1="${X(now)}" x2="${X(now)}" y1="${PT}" y2="${H0 - PB}"
+        stroke="var(--text-primary)" stroke-width="1.5"/>
+      <text class="reflab" x="${Math.max(PL + 14, Math.min(W0 - 24, X(now)))}" y="${PT - 8}" text-anchor="middle">now</text>`;
+  // Primary model last, so it sits on top.
+  for (let k = ser.length - 1; k >= 0; k--){
+    let p = '', pen = false;
+    for (let i = from; i <= to; i++){
+      const v = ser[k].v[i];
+      if (!has(v)){ pen = false; continue; }
+      p += (pen ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1);
+      pen = true;
+    }
+    g += `<path d="${p}" fill="none" stroke="var(--m${k + 1})" stroke-width="${k ? 2 : 3}"
+      stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="${DASHES[k]}"/>`;
+  }
+  g += '<g id="cross"></g>';
+  box.innerHTML = `<svg viewBox="0 0 ${W0} ${H0}" height="${H0}" tabindex="0" role="img"
+    aria-label="${esc(c.t)} hour by hour. Left and right arrows move through the hours.">${g}</svg>`;
+
+  // Rest on the hour the tile is about: the day's peak, or its low.
+  const lead = ser[0].v.some((v, i) => i >= from && i <= to && has(v)) ? ser[0].v : ser[ser.length - 1].v;
+  const wantLow = c.low || S.tile === 'low';
+  let rest = -1;
+  for (let i = from; i <= to; i++)
+    if (has(lead[i]) && (rest < 0 || (wantLow ? lead[i] < lead[rest] : lead[i] > lead[rest]))) rest = i;
+  const flat = Math.max(...vals) === Math.min(...vals);
+  const point = (i, why) => {
+    S.at = i;
+    setRead(metric, ser, i, why);
+    document.getElementById('cross').innerHTML =
+      `<line x1="${X(i)}" x2="${X(i)}" y1="${PT}" y2="${H0 - PB}" stroke="var(--axis)"/>` +
+      ser.map((s, k) => has(s.v[i]) ? `<circle cx="${X(i)}" cy="${Y(s.v[i])}" r="5"
+        fill="var(--m${k + 1})" stroke="var(--surface-1)" stroke-width="2"/>` : '').join('');
+  };
+  point(rest, flat ? '' : wantLow ? 'lowest' : 'peak');
+  const svg = box.firstElementChild;
+  const at = ev => {
+    const r = svg.getBoundingClientRect();
+    const x = (ev.clientX - r.left) * W0 / r.width;
+    point(Math.max(from, Math.min(to, Math.round(from + (x - PL) / (W0 - PL - PR) * (to - from)))));
+  };
+  svg.addEventListener('pointermove', at);
+  svg.addEventListener('pointerdown', at);
+  svg.addEventListener('keydown', ev => {
+    const m = {ArrowLeft:-1, ArrowRight:1}[ev.key];
+    if (!m) return;
+    ev.preventDefault();
+    point(Math.max(from, Math.min(to, S.at + m)));
+  });
+}
+
+function chartTable(ser, c, from, to){
+  const cell = v => `<td class="num">${has(v) ? v.toFixed(c.dp) : '–'}</td>`;
+  const head = `<th>${S.span === 'day' ? 'Hour' : 'Day'}</th>` +
+    ser.map(s => `<th class="num">${esc(s.name)}</th>`).join('');
+  let rows = '';
+  if (S.span === 'day'){
+    for (let i = from; i <= to; i++)
+      rows += `<tr><td>${esc(hourLab(i))}</td>${ser.map(s => cell(s.v[i])).join('')}</tr>`;
+  } else dashDays().forEach((d, k) => {
+    rows += `<tr><td>${esc(d.dow + ' ' + d.date)}</td>` + ser.map(s => {
+      const v = s.v.slice(k * 24, k * 24 + 24).filter(has);
+      return `<td class="num">${v.length ? Math.min(...v).toFixed(c.dp) + '–' + Math.max(...v).toFixed(c.dp) : '–'}</td>`;
+    }).join('') + '</tr>';
+  });
+  document.getElementById('read').innerHTML =
+    `<span class="muted">${S.span === 'day' ? 'Hourly values' : 'Lowest and highest each day'}, ${esc(c.u.trim())}</span>`;
+  return `<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+/* A week in 22 pixels, with the selected day marked. */
+function spark(vals, at){
+  const v = vals.filter(has);
+  if (v.length < 2) return '';
+  const lo = Math.min(...v), hi = Math.max(...v), r = (hi - lo) || 1;
+  const x = i => i / (vals.length - 1) * 100;
+  const y = q => hi === lo ? 50 : 92 - (q - lo) / r * 84;
+  const pts = vals.map((q, i) => has(q) ? `${x(i).toFixed(1)},${y(q).toFixed(1)}` : '').filter(Boolean);
+  return `<span class="spark" aria-hidden="true"><svg viewBox="0 0 100 100" preserveAspectRatio="none">
+    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--axis)" stroke-width="2"
+      vector-effect="non-scaling-stroke"/></svg>${at >= 0 && has(vals[at])
+      ? `<i style="left:${x(at)}%;top:${y(vals[at])}%"></i>` : ''}</span>`;
+}
+
+/* ---------- blocks both pages use ---------- */
+function alertsHtml(){
+  const A = D.alerts || [];
+  if (!A.length) return `<div class="strip">${pill('s-good', 'No alerts')}
+    <p>Nothing in the next seven days crosses an alert threshold here.</p></div>`;
+  return `<div class="alerts">${A.map((a, i) => `<details class="al a-${esc(a.severity)}"${
+      i === 0 && /critical|warning/.test(a.severity) ? ' open' : ''}>
+    <summary><span class="tag">${esc(alertWord(a.label))}</span><span>${esc(a.title)}</span></summary>
+    <div class="ab">${mdBold(a.body)}${subList(a.points)}</div></details>`).join('')}</div>`;
+}
+/* Labels arrive in capitals for the text bulletin. */
+const alertWord = s => { s = String(s || 'Note').toLowerCase(); if (s === 'fyi') return 'For info'; return s.charAt(0).toUpperCase() + s.slice(1); };
+
+function basinsHtml(){
+  if (!(D.basins && D.basins.length)) return '';
+  const tone = {active:'s-critical', developing:'s-warning', watch:'s-warning', quiet:'s-good'};
+  const nem = D.monsoonState && D.monsoonState.state === 'northeast';
+  return `<div class="card"><h2>The two seas</h2><div class="bas">` +
+    D.basins.map(b => `<div class="basin">
+      <div class="chead"><h3 style="margin:0;flex:1">${esc(b.basin)}</h3>${pill(tone[b.status] || 's-none', b.status)}</div>
+      ${has(b.closestKm) ? `<div class="kpis" style="--raise:var(--surface-1)">
+        ${kpi(b.closestKm.toLocaleString() + '<small> km</small>', 'closest to Kalyan')}
+        ${kpi(b.depth + '<small> hPa</small>', 'below its surroundings')}
+        ${kpi(esc(b.genesis || 'Now'), b.genesis ? 'forms' : 'already there', true)}</div>` : ''}
+      ${has(b.closestKm) ? '' : `<p class="pt">${mdBold(b.headline)}</p>`}
+      ${more('What it means here', `<p>${mdBold(b.detail)}</p>
+        <a class="lk" href="${esc(b.windyPressure)}" target="_blank" rel="noopener"><b>Live pressure on Windy</b>
+          <span>Closed isobars are the thing to look for.</span></a>
+        <a class="lk" href="${esc(b.windyWind)}" target="_blank" rel="noopener"><b>Live 850 hPa wind</b>
+          <span>A closed circulation shows here before the pressure field.</span></a>`)}
+    </div>`).join('') + `</div>
+    ${nem ? `<div class="warn">The northeast monsoon is established, so the
+      <b>Bay of Bengal</b> is the sea that matters now: its moisture crosses the
+      peninsula to reach us, and a Bay low tracking west is the usual way that
+      rain gets far enough north to touch the MMR.</div>` : ''}
+    <p class="note">ECMWF's lows in each sea. The more hPa below its surroundings, the stronger the low:
+      1 to 2 is weak, 6 or more is close to a depression.</p></div>`;
+}
+
+function systemsHtml(){
+  const sy = D.systems;
+  if (!sy) return '';
+  const motion = s => s.motion === 'unresolved' ? `seen for ${s.durationH} h, too short to say if it is moving`
+    : s.motion === 'slow' ? `moves under one grid cell in ${s.durationH} h`
+    : `moves ${s.movedKm.toLocaleString()} km in ${s.durationH} h`;
+  return `<div class="card"><h2>Lows and storms being tracked</h2>
+    ${sy.list && sy.list.length ? sy.list.map(s => `<details class="al a-x" style="margin-bottom:8px">
+        <summary><span class="tag t-${esc(s.relevance)}">${esc(alertWord(s.relevance))}</span>
+          <span>${esc(s.headline)}</span></summary>
+        <div class="ab"><div class="kpis">
+          ${kpi(s.distanceKm.toLocaleString() + ' km', 'closest approach')}
+          ${kpi(Math.round(s.pressure) + ' hPa', 'lowest pressure')}
+          ${kpi(esc(s.closestDay || '–'), 'when it is closest', true)}</div>
+          ${mdBold(s.reasoning)}${subList(s.points)}
+          <p class="note">${motion(s)}</p></div></details>`).join('')
+      : `<p>${(D.basins || []).some(b => has(b.closestKm))
+        ? 'The lows in the two seas above are too weak or too far away to change the weather here this week.'
+        : 'No low is close enough or deep enough to change the weather here this week.'}</p>`}
+    ${sy.trough ? more('The offshore trough', `<p>${esc(sy.trough)}</p>`) : ''}
+    ${sy.cycloneWindow ? `<p class="warn"><b>Arabian Sea cyclone season.</b> IMD's cyclone
+      bulletins are the official word; this page is not.</p>` : ''}</div>`;
+}
+
+function regionsHtml(){
+  const rg = D.regions;
+  if (!rg || !rg.list || !rg.list.length) return '';
+  const wet = rg.list.filter(r => r.wet), dry = rg.list.filter(r => !r.wet);
+  return `<div class="card"><h2>Maharashtra and its neighbours</h2>
+    ${rg.lead ? `<p class="rhead"><b>${esc(rg.lead.headline)}.</b> Minimum ${rg.lead.pressure} hPa,
+      closest ${rg.lead.closestKm.toLocaleString()} km from Kalyan. If its track shifts, every date below shifts too.</p>` : ''}
+    ${wet.length ? `<div class="regs">${wet.map(r => `<div class="reg">
+      <div class="rgn">${esc(r.short)}</div>
+      <div class="rgw">${r.peakLo}–${r.peakHi} mm on ${esc(r.peakDay)}</div>
+      <div class="rgp">${r.windowFrom === r.windowTo ? esc(r.windowFrom)
+        : esc(r.windowFrom) + ' to ' + esc(r.windowTo)}</div>
+      <div class="rgm">${Object.keys(r.perModel).map(k => `${esc(k)} ${r.perModel[k]}`).join(' · ')},
+        ${r.agreement === 'close' ? 'models close' : r.agreement === 'loose' ? 'models differ' : 'models disagree badly'}</div>
+      </div>`).join('')}</div>` : ''}
+    ${dry.length ? `<p class="pt"><b>No meaningful rain:</b> ${dry.map(r => esc(r.short)).join(', ')}.</p>` : ''}
+    <p class="note">Model totals over large areas, not places: Nagpur and Akola are 200 km apart and share a tile.</p></div>`;
+}
+
+function airHtml(){
+  const A = D.aqi || [];
+  if (!A.length) return `<div class="card"><h2>Air quality</h2><p>No air-quality data came through for this build.</p></div>`;
+  const sel = D.page === 'weekly' ? W.day : S.day;
+  const d = dashDays()[sel];
+  const worst = A.reduce((x, y) => airPlan(y).v > airPlan(x).v ? y : x);
+  const a = sel < 0 ? worst : d ? forDay(A, d) : A[0], p = airPlan(a);
+  const max = Math.max(200, ...A.map(x => airPlan(x).v));
+  const hh = v => has(v) ? String(v).padStart(2, '0') + ':00' : '–';
+  return `<div class="card"><h2>Air quality for the week</h2>
+    <div class="cols" id="aircols">${A.map(x => { const q = airPlan(x);
+      const i = dashDays().findIndex(y => dayLab(y) === x.day);
+      return `<button type="button" data-day="${i}" class="${airTone(q.cat)}${x === a ? ' on' : ''}"
+        aria-label="${esc(x.day)}: ${q.v}, ${esc(q.cat)}">
+        <span class="cv">${q.v}</span><i style="height:${(q.v / max * 72).toFixed(1)}%"></i>
+        <span class="cl">${esc(x.day.split(' ')[0])}</span></button>`; }).join('')}</div>
+    ${!a ? `<p class="warn">The air-quality model does not reach ${esc(d.long)} yet.</p>` : `<div class="kpis" style="margin-top:14px">
+      ${kpi(esc(p.cat), esc(a.day) + ', ' + esc(p.note), true)}
+      ${kpi(hh(a.clean), 'cleanest hour')}${kpi(hh(a.dirty), 'worst hour')}
+      ${a.ozoneLed ? kpi(a.aqi, 'full model index, led by ozone') : ''}</div>`}
+    <p class="note">India's national scale, 0 to 500, computed from the CAMS model on a grid about
+      40 km wide. Not a station reading.</p>
+    ${more('How to read this', `<p>${mdBold((a && a.sentence) || '')}</p><p>${esc(D.aqiCaveat || '')}</p>
+      <p>The bars use the particulate reading wherever ozone is what drives the model's index. Ozone is
+      its least reliable pollutant here, and particulates are what the official stations usually name
+      in a Mumbai winter.</p>`)}</div>`;
+}
+
 function coldestHtml(){
   const c = D.coldest;
   if (!c || !c.top || !c.top.length) return '';
-  const lvl = (c.level || []).map(r => r.place);
-  const lvlTxt = lvl.length === 0 ? ''
-    : (lvl.length === 1 ? lvl[0] : lvl.slice(0, -1).join(', ') + ' and ' + lvl[lvl.length - 1]);
-  const lw = c.lowland;
-  return `<div class="card"><h2>Coldest places this week</h2>
-    <div class="ctiles">
-    ${c.top.map((r, i) => `<div class="ctile">
-      <span class="crank">${i + 1}</span>
-      <div class="cplace">${esc(r.place)}${r.elev != null && r.elev >= 150
-        ? ` <span class="muted" style="font-weight:500;font-size:12px">${r.elev} m</span>` : ''}</div>
-      <div class="ctemp">${r.tmin.toFixed(1)}°C</div>
-      <div class="note">${esc(r.day)} · models ${r.lo.toFixed(1)}–${r.hi.toFixed(1)}°</div>
-    </div>`).join('')}
-    </div>
-    ${lvlTxt ? `<p class="rhow">${esc(lvlTxt)} ${lvl.length === 1 ? 'is' : 'are'} level with
-      #${c.top.length} — within 0.3°C, which is inside the noise of any one model.</p>` : ''}
-    ${lw ? `<div class="quote"><b>In the lowland belt:</b> ${esc(lw.place)} is coldest,
-      ${lw.tmin.toFixed(1)}°C on the ${esc(lw.day)} (models ${lw.lo.toFixed(1)}–${lw.hi.toFixed(1)}°).
-      The top of the list is altitude; this is the cold most people wake up in.
-      A 25 km model smooths the valley floor into warmer surroundings, so the
-      coldest pockets run lower still.</div>` : ''}
-  </div>`;
+  const lvl = (c.level || []).map(r => r.place), lw = c.lowland;
+  return `<div class="card"><h2>Coldest places this week</h2><div class="kpis">
+    ${c.top.map((r, i) => kpi(r.tmin.toFixed(1) + '°',
+      `<b class="w" style="font-family:var(--font-ui)">${i + 1}. ${esc(r.place)}</b>${
+        r.elev >= 150 ? r.elev + ' m up, ' : ''}${esc(r.day)}<br>models ${r.lo.toFixed(1)}–${r.hi.toFixed(1)}°`)).join('')}
+    ${lw ? kpi(lw.tmin.toFixed(1) + '°', `<b class="w" style="font-family:var(--font-ui)">Lowland: ${esc(lw.place)}</b>${
+      esc(lw.day)}<br>models ${lw.lo.toFixed(1)}–${lw.hi.toFixed(1)}°`) : ''}</div>
+    <p class="note">${lvl.length ? `${esc(lvl.join(' and '))} ${lvl.length === 1 ? 'is' : 'are'} level with number
+      ${c.top.length}, within 0.3°. ` : ''}The top of the list is altitude. Valley floors run lower than a 25 km
+      model shows.</p></div>`;
 }
 
-function renderWeekly(){
-  const T = D.thresholds;
-  // Weather mode on the MMR page too - see the daily render for why.
-  const wkWeather = D.pageMode === 'weather';
-  let h = '';
-  h += `<header>
-    <div>
-      <h1>Mumbai MMR — week ahead</h1>
-      <p class="sub">${esc(D.validDate)} · issued ${esc(D.issued)} · ${esc(D.season)}</p>
-    </div>
-    ${navHtml('week')}
-  </header>`;
-
-  h += `<div class="card">
-    <div class="hero"><div class="fig" style="font-size:38px">${esc(D.weekRegime.label)}</div></div>
-    <p class="headline" style="font-weight:400;font-size:15px;color:var(--text-secondary)">${esc(D.weekRegime.note)}</p>
-    <div class="quote">Built from wind-pattern analysis — the 850 hPa terrain-normal component,
-      the monsoon trough position and the offshore trough — not from a rainfall total.</div>
-  </div>`;
-
-  h += summaryHtml();
-  h += windyMapHtml();
-  h += driversHtml();
-  h += skodaHtml();
-
-  /* ---- alerts ---- */
-  if (D.alerts && D.alerts.length){
-    h += `<div class="card"><h2>⚡ Major weather shifts this week</h2>
-      ${D.alerts.map(a => `<div class="alert a-${esc(a.severity)}">
-        <div class="ai">${esc(a.icon)}</div>
-        <div><div class="at"><span class="tag">${esc(a.label)}</span> ${esc(a.title)}</div>
-        <div class="ab">${mdBold(a.body)}${subList(a.points)}</div></div></div>`).join('')}
-    </div>`;
-  } else {
-    h += `<div class="card"><h2>⚡ Major weather shifts this week</h2>
-      <p class="sub" style="margin:0">None — the pattern holds steady all week.</p></div>`;
-  }
-
-  h += coldestHtml();
-
-  /* ---- area by area across the MMR ----
-     A weekly RAIN ranking. Out of the monsoon it appears only when some area
-     actually expects rain; a table of zeros ranked against each other says
-     nothing. */
-  const areaRain = (D.areas || []).some(a => (a.weekMm || 0) >= 2.5);
-  if (D.areas && D.areas.length && (!wkWeather || areaRain)){
-    const maxWk = Math.max(...D.areas.map(a => a.weekMm), 1);
-    h += `<div class="card"><h2>Across the MMR — area by area</h2>
-      <p class="sub" style="margin:-6px 0 14px">The MMR is not one forecast.
-        Ranked wettest first; ★ marks your home belt.</p>
-      ${hbars(D.areas.map(a => ({
-        label: a.name + (a.home ? '  ★' : ''),
-        v: a.weekMm, valLabel: a.weekMm.toFixed(0) + ' mm',
-        fill: a.home ? 'var(--seq-550)' : 'var(--seq-400)',
-        tip: `<b>${esc(a.name)}</b><br>~${a.weekMm.toFixed(0)} mm this week<br>Wettest ${esc(a.wettestDay)} (${a.wettestMm.toFixed(0)} mm)`
-      })), {labelWidth:230, aria:'Weekly rainfall by MMR area'})}
-      <div class="scroll"><table><thead><tr><th>Area</th><th class="num">Week</th>
-        <th>Wettest</th><th>What to expect</th></tr></thead><tbody>
-      ${D.areas.map(a => `<tr><td>${esc(a.name)}${a.home ? ' ★' : ''}</td>
-        <td class="num">~${a.weekMm.toFixed(0)} mm</td><td>${esc(a.wettestDay)}</td>
-        <td>${esc(a.plain)}</td></tr>`).join('')}
-      </tbody></table></div>
-      <div class="quote"><b>${esc(D.areas[0].name)}</b> takes about
-        ${D.areas[0].weekMm.toFixed(0)} mm this week against
-        ${D.areas[D.areas.length-1].weekMm.toFixed(0)} mm for
-        <b>${esc(D.areas[D.areas.length-1].name)}</b> — across a region you can
-        drive over in two hours. A single "Mumbai" number hides all of that.</div>
-    </div>`;
-  }
-
-
-  h += trackHtml(D);
-
-  /* ---- upstream drivers (Somali jet, mid-level dry air) ----
-     The Somali jet is the monsoon's moisture supply; in winter it is not
-     blowing towards us at all, and this card would describe its absence at
-     length. Weather mode leaves it out, on both pages. */
-  if (D.pageMode !== 'weather' && D.upstream && D.upstream.available){
-    const u = D.upstream;
-    const jetTone = /very strong|strong/.test(u.jet) ? 'good'
-                  : /weak/.test(u.jet) ? 'bad' : 'neu';
-    const dryTone = /very dry|dry/.test(u.dry) ? 'bad'
-                  : /moist/.test(u.dry) ? 'good' : 'neu';
-    const advBad = u.advection === 'steered onto us' && /dry/.test(u.dry);
-    h += `<div class="card"><h2>Upstream drivers</h2>
-      <p class="sub" style="margin:-6px 0 14px">The Somali jet decides how much
-        moisture is being delivered. The mid-level airmass decides whether it can
-        become deep cloud once it gets here.</p>
-      <div class="dgrid">
-        <div class="dtile d-${jetTone}">
-          <div class="dname">SOMALI JET</div>
-          <div class="dval">${u.jetSpeed != null ? u.jetSpeed + ' m/s' : '—'}</div>
-          <div class="dsub"><b>${esc(u.jet)}</b>${u.jetDir ? ' from ' + esc(u.jetDir) : ''}
-            ${u.sourceSupports === false ? ' · source slackening behind it' : ''}</div>
-        </div>
-        <div class="dtile d-${dryTone}">
-          <div class="dname">MID-LEVEL AIR</div>
-          <div class="dval">${u.midRh != null ? u.midRh + '%' : '—'}</div>
-          <div class="dsub"><b>${esc(u.dry)}</b>${u.advection ? ' · ' + esc(u.advection) : ''}</div>
-        </div>
-      </div>
-      ${u.reading ? `<div class="dtext">${mdBold(u.reading)}</div>` : ''}
-      ${advBad ? `<div class="quote">Dry mid-level air is being steered onto the
-        region. Low levels can look humid while cloud still fails to grow — this
-        is the setup where model rain most often fails to verify.</div>` : ''}`;
-    if (u.week && u.week.length > 1){
-      h += `<div class="ustrip">` + u.week.map(d => {
-        const t = /very strong|strong/.test(d.jet) ? 'good'
-                : /weak/.test(d.jet) ? 'bad' : 'neu';
-        return `<div class="uday">
-          <div class="ubar u-${t}" style="height:${Math.max(6, Math.min(46, (d.jetSpeed||0) * 2))}px"
-            title="${esc(d.jet)} — ${d.jetSpeed != null ? d.jetSpeed + ' m/s' : ''}"></div>
-          <div class="uval">${d.jetSpeed != null ? d.jetSpeed : '—'}</div>
-          <div class="ulab">${esc(dayShort(d.day))}</div>
-        </div>`;
-      }).join('') + `</div>
-      <div class="sub" style="margin-top:6px">Corridor jet strength through the
-        week, m/s. Read against the mid-level airmass: a strong jet under dry
-        mid-levels delivers less than its speed suggests.</div>`;
-    }
-    h += `</div>`;
-  }
-
-  /* ---- which sea: Arabian or Bay ---- */
-  /* The near sea is not usually the one that matters. A Bay low soaks Konkan
-     from a thousand kilometres away by dragging the monsoon trough south,
-     while an Arabian Sea low pulling off toward Oman can leave the coast
-     drier. So the card leads with the basin and the direction of travel, not
-     with distance. */
-  h += basinsHtml();
-
-  /* ---- systems ---- */
-  if (D.systems){
-    const sy = D.systems;
-    h += `<div class="card"><h2>Low pressure systems, troughs and storms</h2>
-      <p style="margin:0 0 12px">${esc(sy.trough)}</p>`;
-    if (sy.list && sy.list.length){
-      h += sy.list.map(s => `<div class="sysrow">
-        <div class="at"><span class="tag t-${esc(s.relevance)}">${esc(s.relevance)}</span> ${esc(s.headline)}</div>
-        <div class="ab">${esc(s.reasoning)}${subList(s.points)}</div>
-        <div class="pc">Closest approach ~${s.distanceKm} km · minimum ${s.pressure} hPa · ${s.motion==='unresolved' ? `resolved over ${s.durationH} h — too short to say if it is moving` : s.motion==='slow' ? `moves under one grid cell in ${s.durationH} h` : `moves ${s.movedKm} km in ${s.durationH} h`}</div>
-      </div>`).join('');
-    } else {
-      h += `<p class="sub">No significant low pressure area or depression tracked
-        within range this week.</p>`;
-    }
-    if (sy.cycloneWindow){
-      h += `<div class="quote"><b>Cyclone season.</b> This month falls in an
-        Arabian Sea cyclone window. IMD's official cyclone bulletins are
-        authoritative; this tool is not.</div>`;
-    }
-    h += `</div>`;
-  }
-
-  /* ---- who gets this system, and when ----
-     The regional forecasters people actually follow answer a question this
-     page did not: a low is crossing the country, so which regions get rain
-     and on which dates. Ordered wettest-first over the week. */
-  if (D.regions && D.regions.list && D.regions.list.length){
-    const rg = D.regions;
-    h += `<div class="card"><h2>Who gets this system, and when</h2>
-      <p class="sub" style="margin:-6px 0 12px">The rest of this page answers
-        what happens at Kalyan. This answers who else gets wet, and on which
-        days. Ordered by the week's total, wettest first.</p>`;
-    if (rg.lead){
-      h += `<p class="bline" style="margin:0 0 12px">
-        <b>The system driving it.</b> ${esc(rg.lead.headline)} &mdash; minimum
-        ${rg.lead.pressure} hPa, closest about ${rg.lead.closestKm.toLocaleString()} km
-        from Kalyan. Every window below is downstream of that track: if the low
-        runs further north or south, or falls apart early, the dates move with
-        it.</p>`;
-    }
-    h += `<div class="regs">` + rg.list.map(r => {
-      if (!r.wet){
-        return `<div class="reg reg-dry">
-          <div class="rgn">${esc(r.short)}</div>
-          <div class="rgw">No meaningful spell this week.</div></div>`;
-      }
-      const models = Object.keys(r.perModel)
-        .map(k => `${esc(k)} ${r.perModel[k]}`).join(' · ');
-      const span = r.windowFrom === r.windowTo
-        ? esc(r.windowFrom)
-        : esc(r.windowFrom) + '–' + esc(r.windowTo);
-      const agree = r.agreement === 'close'
-        ? 'models close'
-        : (r.agreement === 'loose' ? 'models differ' : 'models disagree badly');
-      return `<div class="reg reg-${esc(r.agreement)}">
-        <div class="rgn">${esc(r.short)}</div>
-        <div class="rgw"><b>${span}</b></div>
-        <div class="rgp">Heaviest ${esc(r.peakDay)} &middot;
-          <b>${r.peakLo}–${r.peakHi} mm</b></div>
-        <div class="rgm">${models} &middot; ${agree}</div>
-      </div>`;
-    }).join('') + `</div>`;
-    h += `<div class="quote">Seven-day model totals over large areas, so a
-      region here is not a place &mdash; Nagpur and Akola are 200 km apart and
-      share a tile. Read this for the <b>sequence and the dates</b>: who gets it
-      first, who gets it worst, who misses out. For what to do tomorrow, use the
-      Kalyan sections.</div>`;
-    h += `</div>`;
-  }
-
-  /* ---- heat & cold gradient ---- */
-  if (D.thermalRows && D.thermalRows.length){
-    h += `<div class="card"><h2>Heat and cold across the region</h2>
-      <p class="sub" style="margin:-6px 0 12px">A gradient, not a number: coastal
-        Mumbai is sea-breeze protected, Kalyan sits just inland of that
-        protection, the plateau is exposed.</p>
-      <div class="scroll"><table><thead><tr><th>Place</th><th>IMD type</th>
-        <th class="num">Warmest</th><th class="num">Coolest night</th>
-        <th class="num">Peak feels-like</th><th>Flag</th></tr></thead><tbody>
-      ${D.thermalRows.map(t => {
-        let flag = '';
-        if (t.heatSpell >= 2) flag = '<span class="tag t-critical">heatwave criteria</span>';
-        else if (t.heatSpell === 1) flag = '<span class="tag t-watch">one hot day</span>';
-        else if (t.coldSpell >= 2) flag = '<span class="tag t-watch">cold criteria</span>';
-        else if (t.peakFeels >= 41) flag = '<span class="tag t-warning">danger (feels-like)</span>';
-        else if (t.peakFeels >= 32) flag = '<span class="tag t-watch">extreme caution</span>';
-        return `<tr><td>${esc(t.place)}</td><td class="muted">${esc(t.type)}</td>
-          <td class="num">${t.warmest === null ? '--' : t.warmest.toFixed(0)+'°'}</td>
-          <td class="num">${t.coolest === null ? '--' : t.coolest.toFixed(0)+'°'}</td>
-          <td class="num">${t.peakFeels === null ? '--' : t.peakFeels.toFixed(0)+'°'}</td>
-          <td>${flag}</td></tr>`;
-      }).join('')}
-      </tbody></table></div></div>`;
-
-  /* ---- the MMR, element by element ----
-     Fog and feels-like are the two things on this page that vary most across
-     the region and in opposite directions. The coast barely fogs - the sea
-     holds the night temperature up and keeps the air moving - while the
-     inland valleys go still and cold. But the coast's dew point is higher, so
-     the same thermometer reading feels worse there. One number for "the MMR"
-     would be wrong almost everywhere in it. */
-  if (D.fogRows && D.fogRows.length){
-    const F = D.fogRows.filter(r => r.mornings > 0);
-    const clear = D.fogRows.filter(r => r.mornings === 0);
-    h += `<div class="card"><h2>Where it fogs</h2>`;
-    if (!F.length){
-      h += `<p class="sub">No fog or mist signature anywhere in the MMR this
-        week.</p>`;
-    } else {
-      h += `<div class="scroll"><table style="white-space:nowrap"><thead><tr>
-          <th>Place</th><th>Zone</th><th>Mornings</th><th>Worst</th><th>First</th>
-        </tr></thead><tbody>
-        ${F.map(r => `<tr><td>${esc(r.place)}</td><td>${esc(r.zone)}</td>
-          <td class="num">${r.mornings}</td>
-          <td><b>${esc(r.worst)}</b></td>
-          <td>${esc(r.first || '—')}</td></tr>`).join('')}
-        </tbody></table></div>`;
-      if (clear.length)
-        h += `<p class="rhow">Nothing expected at ${
-          clear.map(r => esc(r.place)).join(', ')}.</p>`;
-    }
-    h += `<div class="quote">Fog is the most local thing on this page. A
-      coastal station reporting clear can be an hour's drive from a valley
-      under a metre of it.</div></div>`;
-  }
-
-  /* NOT windRows: the MMR page already uses that key for the 850 hPa
-     orographic forcing chart, and overwriting it broke the whole page
-     with a TypeError that node --check cannot see. */
-  if (D.feelsRows && D.feelsRows.length){
-    h += `<div class="card"><h2>Where it feels worst, and where it blows</h2>
-      <div class="scroll"><table style="white-space:nowrap"><thead><tr>
-        <th>Place</th><th>Zone</th><th>Feels like</th><th>Actual</th>
-        <th>Peak gust</th><th>Sea breeze</th>
-      </tr></thead><tbody>
-      ${D.feelsRows.map(r => `<tr>
-        <td>${esc(r.place)}</td><td>${esc(r.zone)}</td>
-        <td class="num"><b>${r.feels === null || r.feels === undefined
-          ? '—' : r.feels + '&deg;C'}</b>${r.gap ? ` <span class="muted">(+${r.gap})</span>` : ''}</td>
-        <td class="num">${r.temp === null || r.temp === undefined
-          ? '—' : r.temp + '&deg;C'}</td>
-        <td class="num">${r.peakGustKmph === null || r.peakGustKmph === undefined
-          ? '—' : r.peakGustKmph + ' kmph'}</td>
-        <td class="num">${r.seaBreezeHour === null || r.seaBreezeHour === undefined
-          ? 'none' : String(r.seaBreezeHour).padStart(2,'0') + ':00'}</td>
-        </tr>`).join('')}
-      </tbody></table></div>
-      <div class="quote">Sorted by how it will feel, not by the thermometer —
-        the bracketed figure is what the humidity adds on its own, and it runs
-        widest by the water and narrowest in the rain shadow. Which place is
-        hottest and which feels worst are not the same question, and the
-        answer changes week to week. The breeze column is the sea breeze on
-        the coast; at a ghat or leeward site it is the westerly accelerating
-        through the ghat gaps, which arrives dry.</div></div>`;
-  }
-
-  }
-
-  /* Outside the monsoon these three cards describe an engine that has
-     stopped. "Orographic forcing - the spine of this outlook" headed the MMR
-     page on 20 Nov 2026 under a NNE wind that was not forcing anything, above
-     a monsoon-trough table for a trough that no longer exists. Air quality
-     takes the slot instead; the rainfall matrix returns whenever there is
-     rain to tabulate, in any season. */
-  const wkRain = (D.siteRows || []).some(s => (s.week || 0) >= 2.5);
-  if (wkWeather){
-    h += aqiCard();
-  }
-  if (!wkWeather){
-  /* forcing chart - the spine */
-  const fRows = D.windRows.map(r => ({
-    v: Math.max(0, r.orographic), label: r.short,
-    fill: r.orographic >= T.orogVeryStrong ? 'var(--seq-650)'
-        : r.orographic >= T.orogStrong ? 'var(--seq-550)'
-        : r.orographic >= T.orogModerate ? 'var(--seq-400)' : 'var(--seq-250)',
-    tip: `<b>${esc(r.day)}</b><br>850 hPa ${esc(r.dir)} ${r.speed.toFixed(1)} m/s<br>Terrain-normal ${r.orographic.toFixed(1)} m/s — ${esc(r.forcing)}`
-  }));
-  h += `<div class="card"><h2>Orographic forcing — the spine of this outlook</h2>
-    <p class="sub" style="margin:-6px 0 12px">Component of the 850 hPa wind aimed square at the Ghat face (m/s).
-      Deeper shade = stronger forcing.</p>
-    ${columns(fRows,{max:T.orogVeryStrong*1.15,unit:' m/s',aria:'Daily orographic forcing'})}
-    <div class="scroll"><table><thead><tr><th>Day</th><th>850 hPa wind</th>
-      <th class="num">Speed</th><th class="num">Terrain-normal</th><th>Forcing</th></tr></thead><tbody>
-      ${D.windRows.map(r => `<tr><td>${esc(r.day)}</td><td>${esc(r.dir)}</td>
-        <td class="num">${r.speed.toFixed(1)} m/s</td>
-        <td class="num">${r.orographic >= 0 ? '+' : ''}${r.orographic.toFixed(1)} m/s</td>
-        <td>${esc(r.forcing)}</td></tr>`).join('')}
-    </tbody></table></div>
-    <div class="quote">A fast wind blowing <i>parallel</i> to the ridge lifts almost nothing; a
-      moderate wind blowing straight at it lifts a great deal. Reference:
-      ${T.orogModerate.toFixed(1)} m/s &asymp; 15 kt (a loaded engine),
-      ${T.orogStrong.toFixed(1)} m/s &asymp; 20 kt.</div></div>`;
-
-  /* trough */
-  h += `<div class="card"><h2>Monsoon trough through the week</h2>
-    <div class="scroll"><table><thead><tr><th>Day</th><th class="num">Trough axis</th><th>Phase</th></tr></thead><tbody>
-    ${D.troughRows.map(r => `<tr><td>${esc(r.day)}</td><td class="num">${esc(r.axis)}</td>
-      <td><span class="pill s-${r.phase.indexOf('break') === 0 ? 'warning' : r.phase.indexOf('active') === 0 ? 'good' : 'none'}">
-      <span class="dot"></span>${esc(r.phase)}</span></td></tr>`).join('')}
-    </tbody></table></div>
-    <div class="quote">A trough hugging the foothills (&ge;28&deg;N) for several consecutive days is
-      the break signal. A trough back over the plains is the active signal. Watch the
-      <i>direction of travel</i> across the week, not any single day.</div></div>`;
-  }
-
-  /* MMR matrix */
-  const zoneOrder = {coastal:0, transition:1, ghat:2, leeward:3};
-  if (!wkWeather || wkRain)
-  h += `<div class="card"><h2>Rainfall across the MMR</h2>
-    <div class="scroll"><table><thead><tr><th>Site</th><th>Zone</th>
-      ${D.siteRows[0].cells.map(c => `<th class="num">${esc(c.short)}</th>`).join('')}
-      <th class="num">Week</th></tr></thead><tbody>
-    ${D.siteRows.map(s => `<tr><td>${esc(s.name)}${s.home ? ' &#9733;' : ''}</td>
-      <td class="muted" style="font-size:12px">${esc(s.zone)}</td>
-      ${s.cells.map(c => `<td class="num" title="${esc(c.tip)}">${c.hi >= 1
-        ? c.lo.toFixed(0) + '–' + c.hi.toFixed(0) : '—'}</td>`).join('')}
-      <td class="num"><b>~${s.week.toFixed(0)}</b></td></tr>`).join('')}
-    </tbody></table></div>
-    <div class="quote">Cells show the <b>range across ECMWF, GFS and ICON</b> in mm/24h, never a
-      single number. The week column sums daily medians — an order-of-magnitude figure only.</div>
-    <div class="quote">The ghat-versus-Pune contrast is the diagnostic. A large contrast confirms a
-      classic westerly regime with the rain shadow intact; a small one means deep moisture and broad
-      ascent are overwhelming it — usually an inland system, and a wetter event for everyone.</div></div>`;
-
-  /* narratives */
-  h += `<div class="card"><h2>Day by day</h2>
-    ${D.narratives.map(n => `<div style="padding:13px 0;border-bottom:1px solid var(--border)">
-      <div style="font-weight:600;margin-bottom:4px">${esc(n.day)} — ${esc(n.regime)}</div>
-      <div style="color:var(--text-secondary);font-size:13.5px;line-height:1.6">${esc(n.text)}</div>
-    </div>`).join('')}</div>`;
-
-  if (D.synoptic){
-    h += `<div class="card"><h2>Synoptic setting</h2>
-      <div style="color:var(--text-secondary);font-size:13.5px;line-height:1.65">${D.synoptic}</div></div>`;
-  }
-
-  h += `<div class="grid g2">
-    <div class="card"><h2>Check it on Windy</h2>
-      ${LINKS.map(l => `<a class="lk" href="${esc(l.url)}" target="_blank" rel="noopener">
-        <b>${esc(l.title)}</b><span>${esc(l.why)}</span></a>`).join('')}</div>
+function linksHtml(){
+  const L = l => `<a class="lk" href="${esc(l.url)}" target="_blank" rel="noopener">
+    <b>${esc(l.title)}</b><span>${esc(l.why)}</span></a>`;
+  return `<div class="g2"><div class="card"><h2>Check it on Windy</h2>${LINKS.map(L).join('')}</div>
     <div class="card"><h2>Official sources</h2>
-      ${Object.entries(D.imdUrls).map(([k,v]) => `<a class="lk" href="${esc(v)}" target="_blank" rel="noopener"><b>${esc(k)}</b></a>`).join('')}
+      ${Object.entries(D.imdUrls || {}).map(([k, v]) => `<a class="lk" href="${esc(v)}" target="_blank" rel="noopener"><b>${esc(k)}</b></a>`).join('')}
       <a class="lk" href="${esc(D.tideUrl)}" target="_blank" rel="noopener"><b>Tide tables</b>
-        <span>Never synthesised here — look them up when rain reaches the heavy band.</span></a></div></div>`;
+        <span>Heavy rain near high tide floods far worse. Tide times are never estimated here.</span></a>
+      ${MLINKS.length && D.page !== 'weekly' ? more('Compare the models one at a time', MLINKS.map(L).join('')) : ''}
+    </div></div>`;
+}
 
-  h += `<footer>Independent interpretation, not an official IMD product.<br>
-    Days 1–2: category is defensible. Days 3–5: trend and risk window only.
-    Days 6–7: scenario, confidence explicitly low.</footer>`;
+function upstreamHtml(){
+  if (D.pageMode === 'weather' || !D.upstream || !D.upstream.available) return '';
+  const u = D.upstream;
+  return `<div class="card"><h2>Moisture on its way</h2><div class="kpis">
+      ${kpi(has(u.jetSpeed) ? u.jetSpeed + ' m/s' : '–', `Somali jet, ${esc(u.jet)}${u.jetDir ? ', from the ' + esc(u.jetDir) : ''}${
+        u.sourceSupports === false ? ', slackening at its source' : ''}`)}
+      ${kpi(has(u.midRh) ? u.midRh + '%' : '–', `humidity a few km up: ${esc(u.dry)}${u.advection ? ', ' + esc(u.advection) : ''}`)}</div>
+    ${u.week && u.week.length > 1 ? columns(u.week.map(d => ({v:d.jetSpeed || 0, label:dayShort(d.day),
+      tip:`${dayShort(d.day)}: ${has(d.jetSpeed) ? d.jetSpeed + ' m/s' : 'no data'}, ${d.jet}`})),
+      {aria:'Somali jet strength through the week'}) : ''}
+    <p class="note">Jet strength in m/s. A strong jet under dry air aloft delivers less rain than its speed suggests.</p>
+    ${u.reading ? more('What that means for Kalyan', `<p>${mdBold(u.reading)}</p>`) : ''}</div>`;
+}
 
-  document.getElementById('app').innerHTML = h;
-  document.querySelectorAll('.hit').forEach(el => {
-    el.addEventListener('mousemove', e => showTip(e, el.dataset.tip));
-    el.addEventListener('mouseleave', hideTip);
+const FOOT = `<footer>An unofficial forecast for Kalyan West, Mumbai and the wider MMR. It is
+  <b>not</b> an IMD product: where the two differ, IMD is the official position, and heatwave,
+  cold-wave, cyclone and monsoon calls here are readings of the criteria, never declarations.
+  For flooding, lightning, transport and emergencies follow IMD's warnings and local authorities.
+  Days 1 and 2 are firm on the category of weather, days 3 to 5 give a trend, days 6 and 7 are a
+  scenario.</footer>`;
+
+/* ---------- drawing a section on demand ---------- */
+function drawPanel(list, state){
+  if (!list.some(p => p[0] === state.panel)) state.panel = list[0][0];
+  document.getElementById('ptabs').innerHTML = list.map(p =>
+    `<button type="button" role="tab" id="tab-${p[0]}" data-panel="${p[0]}" aria-controls="panel"
+      aria-selected="${p[0] === state.panel}">${esc(p[1])}</button>`).join('');
+  const el = document.getElementById('panel');
+  el.setAttribute('aria-labelledby', 'tab-' + state.panel);
+  el.innerHTML = list.find(p => p[0] === state.panel)[2]();
+  bindWindy(); bindDrivers(); startRadar();
+  // The newest day is at the right-hand end of the record.
+  el.querySelectorAll('.tstrip').forEach(t => { t.scrollLeft = t.scrollWidth; });
+}
+
+/* One listener for the whole page, bound once. No inline handlers, so it
+   works under a strict Content-Security-Policy. */
+let wired = false;
+function wire(){
+  if (wired) return;
+  wired = true;
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('button,[data-place]');
+    if (!b || b.disabled) return;
+    const q = b.dataset, wk = D.page === 'weekly';
+    if (q.day !== undefined){
+      if (+q.day < 0 && !wk) return;
+      if (wk) W.day = +q.day; else S.day = +q.day;
+      wk ? drawWeek() : drawDay();
+    } else if (q.tile){
+      if (wk){
+        if (q.tile === 'air' || q.tile === 'storm'){ W.panel = q.tile; drawPanel(weekPanels(), W); jump('ptabs'); return; }
+        W.tile = q.tile; drawWeek();
+      } else { S.tile = q.tile; drawStats(); drawChart(); }
+    } else if (q.span){ S.span = q.span; drawSeg(); drawChart(); }
+    else if (q.table){ S.table = !S.table; drawSeg(); drawChart(); }
+    else if (q.zone){ W.zone = q.zone; drawMap(); }
+    else if (q.place){ W.place = W.place === q.place ? null : q.place; drawMap(); }
+    else if (q.panel){
+      (wk ? W : S).panel = q.panel;
+      drawPanel(wk ? weekPanels() : dayPanels(), wk ? W : S);
+      document.getElementById('tab-' + q.panel).focus();
+    } else return;
+    // A redraw replaces the button that was pressed; keep the keyboard on it.
+    const key = ['day', 'tile', 'span', 'table', 'zone', 'place'].find(k => q[k] !== undefined);
+    if (key && !document.contains(b)){
+      const n = document.querySelector(`button[data-${key}="${q[key]}"]`);
+      if (n) n.focus({preventScroll:true});
+    }
   });
-  bindAll();
-  skodaGreet();
+  document.addEventListener('pointermove', ev => {
+    const t = ev.target.closest && ev.target.closest('[data-tip]');
+    if (t) showTip(ev, t.dataset.tip); else hideTip();
+  });
+  let w = innerWidth;
+  addEventListener('resize', () => {
+    if (innerWidth === w) return;
+    w = innerWidth;
+    D.page === 'weekly' ? drawMap() : drawChart();
+  });
+}
+function jump(id){
+  const el = document.getElementById(id);
+  if (el) el.scrollIntoView({block:'start',
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+}
+function topHtml(title, which, days){
+  return `<header class="top"><div class="scene" id="sky" aria-hidden="true"></div><div class="in">
+    <div class="bar"><div><h1>${esc(title)}</h1>
+      <p class="sub">Updated ${esc(D.issued)}. ${esc(D.season)}. Unofficial.</p></div>${navHtml(which)}</div>
+    <div class="now" id="now" aria-live="polite"></div>
+    <div class="days${days}" id="days" role="group" aria-label="Choose a day"></div></div></header>`;
 }
 
 /* ==========================================================================
@@ -2127,7 +1724,7 @@ const SK = (() => {
                     { weekday:'long', day:'numeric', month:'long' });
     if (want < ref){
       return `${label} is in the past — I only carry the forward forecast `
-           + `(${windowText()}). The "what fell" table further down the page `
+           + `(${windowText()}). The Track record section `
            + `has recent rainfall.`;
     }
     return `I don't have ${label}. This forecast covers ${windowText()} — `
@@ -2367,10 +1964,10 @@ const SK = (() => {
   function nowAnswer(){
     const nc = nowcast();
     if (!nc || !nc.verdict)
-      return "No short-range read on this page. The radar links above are the "
+      return "No short-range read on this page. The radar links under Rain and radar are the "
            + "better call for the next couple of hours anyway.";
     return `${nc.verdict}\n\nFor the next 0–3 hours radar beats every model `
-         + `here — the IMD radar images are further down this page.`;
+         + `here — the IMD radar images are under Rain and radar on this page.`;
   }
 
   function compareAnswer(){
@@ -3067,7 +2664,7 @@ const SamAI = (() => {
       timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short',
       hour: '2-digit', minute: '2-digit' });
     const head = [
-      "You are Sam, the forecast assistant on a rain-forecast web page for Kalyan West and the Mumbai Metropolitan Region (MMR), Maharashtra, India. A reader is chatting with you on the page.",
+      "You are Sam, the forecast assistant on an unofficial weather dashboard for Kalyan West and the Mumbai Metropolitan Region (MMR), Maharashtra, India. A reader is chatting with you on the page.",
       "",
       "How to answer:",
       "- Use ONLY the PAGE DATA and SAM'S NOTES below. They are all you know about the weather. If the answer is not there, say so plainly and offer what you do have. Never invent a number, time, place or warning.",
@@ -3157,8 +2754,7 @@ function windyMapHtml(){
       </div>`;
   }
   return `<div class="card"><h2>Live Windy map</h2>
-    <p class="sub" style="margin:-6px 0 12px">The real Windy map, centred on
-      Kalyan. Loads only when you ask, so it doesn't burn quota on every visit.</p>
+    <p class="rhead">Windy's own map, centred on Kalyan. It loads only when you ask.</p>
     <div id="windyBox" class="windybox">
       <button class="rbtn" id="windyLoad" type="button">Load live map</button>
       <div class="wmsg">Wind, rain, radar, pressure and CAPE layers — scrub
@@ -3178,7 +2774,7 @@ function loadWindyMap(){
   const fail = (why) => {
     windyLoaded = false;
     box.innerHTML = `<div class="wmsg">Couldn't load the map: ${esc(why)}.
-      <br>The layer links further down still work.</div>
+      <br>The Windy links below still work.</div>
       <button class="rbtn" id="windyLoad" type="button">Try again</button>`;
     bindWindy();
   };
@@ -3212,6 +2808,7 @@ function bindWindy(){
   const b = document.getElementById('windyLoad');
   if (b && !b.dataset.bound){
     b.dataset.bound = '1';
+    windyLoaded = false;            // the section was redrawn, map and all
     b.addEventListener('click', loadWindyMap);
   }
 }
@@ -3255,10 +2852,9 @@ function driversHtml(){
   }
   if (!tiles.length) return '';
 
-  return `<div class="card"><h2>Background climate drivers</h2>
-    <p class="sub" style="margin:-6px 0 14px">These tilt the season's odds.
-      They do not forecast any single day — the week-to-week pattern does that.</p>
-    <div class="dgrid">
+  return `<div class="card"><h2>The oceans behind the season</h2>
+    <p class="rhead">These tilt the season's odds. They do not forecast any single day.</p>
+    <div class="dgrid" id="drv">
       ${tiles.map((t, i) => `<button class="dtile d-${t.tone}" type="button"
           data-drv="${i}" aria-expanded="false">
         <div class="dname">${esc(t.name)}</div>
@@ -3294,7 +2890,7 @@ function trackHtml(D){
     const tip = pending
       ? `${d.label}: forecast ${(d.fc||0).toFixed(0)} mm — not yet verified`
       : `${d.label}: forecast ${(d.fc||0).toFixed(0)} mm, actual ${(d.obs||0).toFixed(0)} mm`;
-    return `<div class="tday ${cls}" title="${esc(tip)}">
+    return `<div class="tday ${cls}" data-tip="${esc(tip)}">
       <div class="tbars">
         <div class="tb tf" style="height:${bar(d.fc)}px"></div>
         <div class="tb to${pending ? ' tp' : ''}" style="height:${pending ? 2 : bar(d.obs)}px"></div>
@@ -3303,26 +2899,17 @@ function trackHtml(D){
     </div>`;
   }).join('');
 
-  return `<div class="card"><h2>Track record — has it actually been right?</h2>
-    <p class="sub" style="margin:-6px 0 12px">Each pair of bars is one day:
-      what was forecast the evening before, against what actually fell.</p>
-    <p style="margin:0 0 14px">${mdBold(t.summary)}</p>
-    <div class="tkey">
-      <span><i class="k-f"></i>forecast</span>
-      <span><i class="k-o"></i>actual</span>
-      <span><i class="k-p"></i>not yet verified</span>
-    </div>
+  return `<div class="card"><h2>Has it been right?</h2>
+    <div class="kpis">
+      ${t.bandPct != null ? kpi(t.bandPct + '%', 'landed in the right rainfall band') : ''}
+      ${t.maeWet != null ? kpi(t.maeWet + ' mm', 'average error on wet days') : ''}
+      ${kpi(t.verified, 'days checked against what fell')}</div>
+    <p class="rhead">${mdBold(t.summary)}</p>
+    <div class="tkey"><span><i class="k-f"></i>forecast the day before</span>
+      <span><i class="k-o"></i>what fell</span><span><i class="k-p"></i>not yet known</span></div>
     <div class="tstrip">${rows}</div>
-    <div class="tstats">
-      ${t.bandPct != null ? `<div class="tstat"><b>${t.bandPct}%</b><span>right rainfall band</span></div>` : ''}
-      ${t.maeWet != null ? `<div class="tstat"><b>${t.maeWet} mm</b><span>average error on wet days</span></div>` : ''}
-      <div class="tstat"><b>${t.verified}</b><span>days verified</span></div>
-    </div>
-    <div class="quote">Forecasts are the run issued the day <i>before</i> each
-      date, pulled from the archive — not today's model replayed over the past,
-      which would show fake skill. Truth is ERA5 reanalysis, which lags about
-      five days; the last few days show their forecast with the verdict still
-      pending rather than being scored against the model's own analysis.</div>
+    <p class="note">Each forecast is the run issued the day <i>before</i>, taken from the archive. What fell is
+      ERA5 reanalysis, which lags about five days, so the last few days wait for a verdict.</p>
   </div>`;
 }
 
@@ -3352,20 +2939,23 @@ function arrivalsHtml(D){
       ? `<span class="aw">${x.etaLo}–${x.etaHi} min</span>` : '';
     const cls = x.eta <= 30 ? 'a-soon' : x.eta <= 75 ? 'a-mid' : 'a-later';
     return `<div class="arr ${cls}"><div class="an">${esc(x.name)}</div>
-      <div class="av">~${x.eta} min ${win}</div>
+      <div class="av">${x.eta < 10 ? 'Any minute' : `~${x.eta} min ${win}`}</div>
       <div class="ad">${x.km.toFixed(0)} km upstream · ${x.mmH} mm/hr</div></div>`;
   };
 
+  if (!a.list.some(x => x.now || has(x.km)))
+    return `<h3>Rain on its way</h3><p>None within 120 km upstream of any belt, on a
+      <b>${esc(compassOf(a.fromDeg))}</b> wind of about ${a.speedKmh} kmph.</p>`;
   return `<h3>When it reaches each area</h3>
     <p class="rhead">Rain is moving on a <b>${esc(compassOf(a.fromDeg))}</b>
-      wind at about <b>${a.speedKmh} km/h</b>. ${esc(agree)}
-      <span class="amods">${per} km/h</span></p>
+      wind at about <b>${a.speedKmh} kmph</b>. ${esc(agree)}
+      <span class="amods">${per} kmph</span></p>
     <div class="arrs">${a.list.map(row).join('')}</div>
     <p class="rwarn" style="margin-top:10px">Arrival time is distance divided
       by wind speed, so it assumes the rain keeps moving and keeps going —
       cells die on the way. Positions come from the model analysis, which
       smooths a shower across a 25 km box. <b>For what is falling right now the
-      radar section above outranks this</b> &mdash; that one is an observation.
+      radar reading above outranks this</b> &mdash; that one is an observation.
       This answers the next question: where the model puts rain in a few
       hours.</p>`;
 }
@@ -3388,9 +2978,7 @@ function compassOf(deg){
 function radarExplainHtml(D){
   const nc = D.nowcast || {};
   const b  = D.belts;
-  let h = `<div class="rexp">
-    <h3>What the two pictures above actually mean</h3>
-    <div class="rgrid">
+  const how = `<div class="rgrid">
       <div class="rcard">
         <div class="rname">MAX-Z <span>maximum reflectivity</span></div>
         <p>The radar looks through the whole depth of the cloud and shows you
@@ -3428,6 +3016,7 @@ function radarExplainHtml(D){
     If both are bright over the same spot, that is where it is coming down hard
     right now. If MAX-Z fades while SRI stays lit, the cell is dying and the
     rain you feel is what is left falling out of it.</p>`;
+  let h = '<div>';
 
   /* The burst warning goes ABOVE the numbers, not below them: its whole
      point is to change how the rates underneath are read. */
@@ -3444,24 +3033,27 @@ function radarExplainHtml(D){
     const band = v => v < 0.5 ? 'nothing' : v < 2.5 ? 'light'
                     : v < 7.5 ? 'moderate' : v < 20 ? 'heavy' : 'very heavy';
     const wet = R.belts.filter(x => x.hereMmH >= 0.5 && x.doubt !== 'clutter');
-    const has = v => v !== null && v !== undefined;
     h += `<h3>What the radar can see falling right now</h3>`;
+    const oldPic = (R.imageAgeMin || 0) > 60;
+    const age = m => m < 120 ? m + ' min old' : Math.round(m / 60) + ' hours old';
+    let pic = '';
     /* The C-band picture itself, cropped to the MMR, with its own time - so
        an older frame shown beside an S-band reading is labelled as older. */
     if (R.image && String(R.image).startsWith('data:image/')){
       const L = R.legend || [];
       const grad = L.map(([v, c]) =>
         `${c} ${((v - 20) / 40 * 100).toFixed(1)}%`).join(',');
-      h += `<figure class="radimg">
+      pic = `<figure class="radimg">
         <img src="${R.image}" alt="IMD C-band radar reflectivity over the Mumbai region">
         <figcaption>IMD <b>C-band DWR Mumbai</b> (Veravali) &middot; MAX-Z &middot;
           ${esc(R.imageWhen || '')}${has(R.imageAgeMin)
-            ? ` &middot; ${R.imageAgeMin} min old` : ''} &middot; ring = Kalyan West</figcaption>
+            ? ` &middot; ${age(R.imageAgeMin)}` : ''} &middot; ring = Kalyan West</figcaption>
         ${grad ? `<div class="dbzbar" style="background:linear-gradient(90deg,${grad})"></div>
         <div class="dbzticks"><span>20 dBZ<br>~0.6 mm/hr</span><span>30<br>~3</span>
           <span>40<br>~12</span><span>50<br>~49</span><span>60 dBZ</span></div>` : ''}
       </figure>`;
     }
+    if (!oldPic) h += pic;
     h += `<p class="rhead">Observation, not forecast. Read from IMD's
         <b>${esc(R.site || 'Mumbai radar')}</b>, ${esc(R.when || 'at an unknown time')}${
           has(R.ageMin) ? ` (${R.ageMin} min ago)` : ''}.
@@ -3471,7 +3063,10 @@ function radarExplainHtml(D){
           : '<b>Nothing is reaching the ground anywhere in the MMR</b> on this scan.'}</p>
       ${R.note ? `<div class="quote">${esc(R.note)}</div>` : ''}
       ${R.checkNote ? `<div class="quote">${esc(R.checkNote)}</div>` : ''}
-      <div class="belts">` + R.belts.map(x => {
+`;
+    // Ten tiles that each say "nothing" are one sentence, not a grid.
+    const quiet = !R.belts.some(x => x.nearMmH > 0 || x.doubt);
+    const grid = `<div class="belts">` + R.belts.map(x => {
         const st = band(x.hereMmH);
         const cls = st === 'nothing' ? 'b-dry'
                   : (st === 'light' ? 'b-drizzling' : 'b-raining');
@@ -3496,6 +3091,8 @@ function radarExplainHtml(D){
             &middot; <span class="muted">${near}</span>${second}</div>${doubt}
         </div>`;
       }).join('') + `</div>`;
+    h += quiet ? more('Belt by belt on the radar', grid) : grid;
+    if (oldPic && pic) h += more(`The last C-band picture, ${age(R.imageAgeMin)}`, pic);
     if (R.peakDbz){
       h += `<p class="rhow">Strongest return anywhere in range
         <b>${Math.round(R.peakDbz)} dBZ</b> &mdash; about <b>${R.peakMmH} mm/hr</b>
@@ -3512,14 +3109,14 @@ function radarExplainHtml(D){
 
   if (b && b.available && b.list && b.list.length){
     h += `<h3>Next few hours, belt by belt</h3>
-      ${b.headline ? `<p class="rhead">${mdBold(b.headline)}</p>` : ''}
-      <div class="belts">` +
+      ${b.headline ? `<p class="rhead">${((D.radarNow || {}).belts || []).some(x => x.nearMmH > 0) && /^\W*nothing/i.test(b.headline)
+          ? 'By the models alone, which smooth out what the radar above can see: ' : ''}${mdBold(b.headline)}</p>` : ''}
+      ` + (g => b.list.every(x => x.state === 'dry') ? more('Hour by hour for each belt', g) : g)(`<div class="belts">` +
       b.list.map(x => `<div class="belt b-${esc(x.state)}">
         <div class="bname">${esc(x.name)}</div>
         <div class="bsent">${mdBold(x.sentence)}</div>
         ${hourStrip(x)}
-      </div>`).join('') +
-      `</div>
+      </div>`).join('') + `</div>`) + `
       ${D.beltsNote ? `<div class="beltsnote">${mdBold(D.beltsNote)}</div>` : ''}
       <p class="rwarn" style="margin-top:10px">These come from the hourly model
       field sampled at each place, <b>not</b> from the radar picture above.
@@ -3527,8 +3124,8 @@ function radarExplainHtml(D){
       belts to watch on it.</p>`;
   }
 
-  h += radarAnimHtml(nc, b);
-  h += `</div>`;
+  h += more('How to read the two radar pictures', how)
+     + more('Why the Ghats get the most rain', radarAnimHtml(nc, b)) + '</div>';
   return h;
 }
 
@@ -3570,8 +3167,7 @@ function radarAnimHtml(nc, b){
     .map(x => x.key));
   const lit = k => wetKeys.has(k) ? ' lit' : '';
 
-  return `<h3>What is happening on that picture, right now</h3>
-  <figure class="ranim">
+  return `<figure class="ranim">
     <svg viewBox="0 0 720 260" role="img" preserveAspectRatio="xMidYMid meet"
       aria-label="Cross-section from the Arabian Sea to the Western Ghats.
         Rain cells ride the onshore flow inland and grow as they are forced up
@@ -3657,7 +3253,7 @@ function sparkSvg(vals){
 }
 
 function bindDrivers(){
-  const grid = document.querySelector('.dgrid');
+  const grid = document.getElementById('drv');
   if (!grid || grid.dataset.bound) return;
   grid.dataset.bound = '1';
   const d = (DAILY && DAILY.drivers) || (WEEKLY && WEEKLY.drivers) || {};
@@ -3693,7 +3289,7 @@ function summaryHtml(){
   }).join('');
 
   return `<section class="card summary">
-    <h2>The week in context — ${esc(s.start)} to ${esc(s.end)}</h2>
+    <h2>Measured and forecast rain, ${esc(s.start)} to ${esc(s.end)}</h2>
     <p class="sbig">${esc(s.headline)}</p>
     <p class="sub" style="margin:0 0 14px">${esc(s.outlook)}</p>
 
@@ -3703,15 +3299,6 @@ function summaryHtml(){
       <span><i class="kfc"></i> forecast</span>
     </div>
 
-    <details class="sdet" open>
-      <summary>Why the weather is doing this</summary>
-      ${s.meteorology.map(t => `<p>${mdBold(t)}</p>`).join('')}
-    </details>
-
-    <details class="sdet">
-      <summary>Why the region splits the way it does</summary>
-      ${s.geography.map(t => `<p>${mdBold(t)}</p>`).join('')}
-    </details>
   </section>`;
 }
 
@@ -3723,9 +3310,9 @@ function mdBold(t){
 }
 
 function skodaHtml(){
-  return `<div class="skoda">
+  return `<div class="card" id="sam">
     <div class="sk-head">
-      <div class="sk-av">🌂</div>
+      <div class="sk-av" aria-hidden="true">S</div>
       <div>
         <div class="sk-name">Sam</div>
         <div class="sk-role" id="skRole">${esc(skRoleText())}</div>
@@ -3869,7 +3456,7 @@ const REPO = 'steve-csv/kalyan-weather';
 
 function refreshBarHtml(){
   if (SERVED){
-    return `<div class="rbar">
+    return `<div class="strip" id="rbar">
       <button class="rbtn" id="rbtn" type="button">Refresh forecast</button>
       <div class="rmsg" id="rmsg">Rebuilds today's forecast on your PC. Takes about a minute.</div>
     </div>`;
@@ -3881,7 +3468,7 @@ function refreshBarHtml(){
      where the work happens - which a button that silently failed would not
      be. */
   if (D.public){
-    return `<div class="rbar">
+    return `<div class="strip" id="rbar">
       <a class="rbtn" target="_blank" rel="noopener"
          href="https://github.com/${REPO}/actions/workflows/forecast.yml">
         Update forecast &rarr;</a>
@@ -3957,26 +3544,18 @@ function navHtml(current){
     : '<a class="navbtn" href="./index.html">&lsaquo; Today</a>';
   const theme = D.artifact ? '' :
     '<button class="navbtn" id="themeBtn" type="button">Light / dark</button>';
-  return `<div class="nav">${other}${theme}</div>`;
+  const upd = refreshBarHtml() ? '<a class="navbtn" href="#rbar">Update</a>' : '';
+  return `<div class="nav">${other}${upd}${theme}</div>`;
 }
 
 function showView(which){
   VIEW = which;
   D = (which === 'week') ? WEEKLY : DAILY;
   render();
-  scrollTo({top:0, behavior:'smooth'});
+  scrollTo(0, 0);
 }
 
-/* ---------- build ---------- */
-const statusText = {none:'No meaningful rain', good:'Light', warning:'Moderate',
-                    serious:'Heavy', critical:'Very heavy'};
-
-/* ---- weather mode: today at a glance ----------------------------------
-   The hero outside the monsoon. A 0% rain probability in 46px type was what a
-   reader met first on 20 Nov 2026, above a night running four degrees below
-   normal and a week of worsening air. The figures a winter reader wants are
-   the high and the low, how far each sits from normal, what it feels like,
-   and what the air is like - so those lead. */
+/* ---------- air quality: the figure to plan around ---------- */
 function airPlan(a){
   // The figure to plan around: particulates when ozone is driving the model's
   // index, for the reason aqi.AQIDay.pm_index gives.
@@ -3991,748 +3570,578 @@ function airTone(cat){
        : /^poor/i.test(cat || '') ? 's-serious'
        : cat ? 's-critical' : 's-none';
 }
-function todayCard(){
-  const th = D.thermal && D.thermal.days && D.thermal.days[0];
-  if (!th) return '';
-  const w = (D.wind || [])[0] || null;
-  const a = (D.aqi || [])[0] || null;
-  const plan = airPlan(a);
-  const fogSoon = (D.fog || [])[0] || null;
-  const num = v => v === null || v === undefined ? '–' : Math.round(v);
-  const dep = v => v === null || v === undefined ? ''
-    : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1) + '°';
-  const side = (v, when) => v === null || v === undefined ? ''
-    : Math.abs(v) < 0.75 ? `near normal ${when}`
-    : `${Math.abs(v).toFixed(1)}° ${v > 0 ? 'above' : 'below'} normal ${when}`;
-  const cap = [side(th.depMax, 'by day'), side(th.depMin, 'by night')]
-    .filter(Boolean).join(', ');
-  // Dry winter air: the heat index sits at or below the thermometer, so
-  // "feels like 29C at its hottest" beside a 31C high read as a contradiction
-  // on 20 Nov 2026, and its "+2" belonged to a cooler hour. When humidity is
-  // not adding anything at the hottest part of the day, say so.
-  const muggy = w && w.feels != null && th.tmax != null && w.feels > th.tmax + 0.5;
-  return `<div class="card">
-    <div class="hero">
-      <div class="fig">${num(th.tmax)}° <span style="opacity:.55">/ ${num(th.tmin)}°</span></div>
-      <div class="cap">today's high and low${cap ? `<br><span class="muted">${esc(cap)}</span>` : ''}</div>
-    </div>
-    <p class="headline">
-      ${plan ? `<span class="pill ${airTone(plan.cat)}"><span class="dot"></span>Air: ${esc(plan.cat)}</span>&nbsp;` : ''}
-      ${muggy ? `feels like <b>${w.feels}°C</b> at its hottest` : 'dry air — it feels like the thermometer'}
-      ${w && w.maxMs != null ? ` · wind ${Math.round(w.maxMs * 3.6)} kmph${w.gustKmph != null ? `, gusting ${w.gustKmph}` : ''}, from the ${esc(w.from)}` : ''}
-    </p>
-    <div class="tiles" style="margin-top:14px">
-      <div class="tile"><div class="lab">High</div><div class="val">${num(th.tmax)}°C</div>
-        <div class="note">${dep(th.depMax)} vs normal</div></div>
-      <div class="tile"><div class="lab">Low</div><div class="val">${num(th.tmin)}°C</div>
-        <div class="note">${dep(th.depMin)} vs normal</div></div>
-      <div class="tile"><div class="lab">Feels like</div><div class="val">${muggy ? w.feels + '°C' : num(th.tmax) + '°C'}</div>
-        <div class="note">${muggy ? `humidity adds +${Math.round(w.feels - th.tmax)}° at the peak` : 'dry air adds nothing'}</div></div>
-      <div class="tile"><div class="lab">Air quality</div><div class="val">${plan ? plan.v : '–'}</div>
-        <div class="note">${plan ? esc(plan.cat) + ' · ' + esc(plan.note) : 'no reading'}${a && a.ozoneLed ? `<br>full index ${a.aqi}, ozone-led` : ''}</div></div>
-      <div class="tile"><div class="lab">Wind</div><div class="val">${w && w.gustKmph != null ? w.gustKmph : '–'}<span style="font-size:14px;font-weight:500"> kmph</span></div>
-        <div class="note">peak gust${w && w.from ? ', from the ' + esc(w.from) : ''}</div></div>
-      <div class="tile"><div class="lab">Morning visibility</div><div class="val" style="font-size:19px">${fogSoon ? esc(fogSoon.level) : 'clear'}</div>
-        <div class="note">${fogSoon ? 'next: ' + esc(fogSoon.day) : 'no fog signal this week'}</div></div>
-      <div class="tile"><div class="lab">Rain</div><div class="val">${D.probability != null ? D.probability + '%' : '–'}</div>
-        <div class="note">chance of 2.5 mm+</div></div>
-    </div>
-  </div>`;
+/* ==========================================================================
+   The Kalyan West page
+   ========================================================================== */
+const rainMode = () => D.pageMode === 'rain';
+/* Rain detail is shown when any day has rain in it, in any season: a January
+   western disturbance gets the full treatment, a dry winter week does not get
+   a dozen zeros. */
+const rainyWeek = () => rainMode() || (D.probability || 0) >= 20 || (D.rainHi || 0) >= 2.5
+  || dashDays().some((d, i) => (d.rain && d.rain[2] >= 2.5) || (dayPct(i) || 0) >= 30);
+const dayPct = i => {
+  const d = dashDays()[i], p = d && (D.plainWeek || []).find(x => x.iso === d.iso);
+  return p && p.facts && has(p.facts.pct) ? p.facts.pct : i === 0 ? D.probability : null;
+};
+const mmSpan = r => !r ? '–' : r[2] < 0.5 ? '0 mm'
+  : Math.round(r[1]) === Math.round(r[2]) ? Math.round(r[2]) + ' mm'
+  : Math.round(r[1]) + '\u2060–\u2060' + Math.round(r[2]) + '\u00a0mm';
+const vsNormal = v => !has(v) ? 'no normal to compare with'
+  : Math.abs(v) < 0.75 ? 'near normal' : `${Math.abs(v).toFixed(1)}° ${v > 0 ? 'above' : 'below'} normal`;
+
+/* One word for the day button: whatever is most worth knowing about it. */
+function dayTag(d, i){
+  const f = forDay(D.fog, d), a = airPlan(forDay(D.aqi, d));
+  if (d.rain && d.rain[2] >= 2.5) return mmSpan(d.rain);
+  if ((dayPct(i) || 0) >= 30) return dayPct(i) + '% rain';
+  if (d.feels && d.feels[0] >= 41) return 'heat';
+  if (f) return f.level === 'dense' ? 'dense fog' : f.level;
+  if (d.gust && d.gust[0] >= 35) return 'gusty';
+  if (a && a.v > 200) return 'poor air';
+  return rainMode() ? 'little rain' : 'dry';
 }
 
-/* ---- air quality, day by day ---- */
-function aqiCard(){
-  const A = D.aqi || [];
-  if (!A.length) return '';
-  return `<div class="card"><h2>Air quality — next ${A.length} days</h2>
-    <p class="rhead">${mdBold(A[0].sentence || '')}</p>
-    <div class="scroll"><table style="white-space:nowrap"><thead><tr>
-      <th>Day</th><th>Plan around</th><th>Model AQI</th><th>Driven by</th>
-      <th>Cleanest</th><th>Worst</th>
-    </tr></thead><tbody>
-    ${A.map(a => { const p = airPlan(a); return `<tr>
-      <td>${esc(a.day)}</td>
-      <td><span class="pill ${airTone(p.cat)}" style="padding:2px 9px;font-size:12px">
-        <span class="dot"></span>${p.v} · ${esc(p.cat)}</span></td>
-      <td class="num">${a.aqi}</td>
-      <td>${esc(a.dominant)}</td>
-      <td class="num">${a.clean != null ? String(a.clean).padStart(2,'0') + ':00' : '–'}</td>
-      <td class="num">${a.dirty != null ? String(a.dirty).padStart(2,'0') + ':00' : '–'}</td>
-    </tr>`; }).join('')}
-    </tbody></table></div>
-    <div class="quote">${esc(D.aqiCaveat || '')} "Plan around" is the
-      particulate reading wherever ozone is what drives the model's index —
-      ozone is its least reliable pollutant here, and particulates are what the
-      official stations usually name in a Mumbai winter.</div>
-  </div>`;
+function tiles(){
+  const Dn = dashDays(), d = Dn[S.day] || {}, pct = dayPct(S.day);
+  const th = D.thermal ? forDay(D.thermal.days, d) : null;
+  const w = forDay(D.wind, d), a = forDay(D.aqi, d), p = airPlan(a), f = forDay(D.fog, d);
+  const col = k => Dn.map(x => x[k] ? x[k][0] : null);
+  const v0 = s => s ? Math.round(s[0]) : '–';
+  const extra = th && d.feels && d.max ? Math.round(d.feels[0] - d.max[0]) : 0;
+  const fogRank = {haze:1, mist:2, fog:3, dense:4};
+  const T = {
+    high: {l:'High', v:v0(d.max), u:'°C', metric:'temp', s:col('max'),
+      n:(th ? vsNormal(th.depMax) + '<br>' : '') + span(d.max, '°')},
+    low: {l:'Low', v:v0(d.min), u:'°C', metric:'temp', s:col('min'),
+      n:(th ? vsNormal(th.depMin) + '<br>' : '') + span(d.min, '°')},
+    feels: {l:'Feels like', v:v0(d.feels), u:'°C', metric:'feels', s:col('feels'),
+      n:(extra >= 1 ? `humidity adds ${extra}°` : 'dry air adds nothing') + '<br>' + span(d.feels, '°')},
+    air: {l:'Air quality', v:p ? p.v : '–', u:'', metric:'pm25',
+      s:Dn.map(x => { const q = airPlan(forDay(D.aqi, x)); return q ? q.v : null; }),
+      n:p ? `${pill(airTone(p.cat), p.cat)}` : 'no reading'},
+    gust: {l:'Peak gust', v:v0(d.gust), u:'kmph', metric:'gust', s:col('gust'),
+      n:(w && w.from ? `from the ${esc(w.from)}<br>` : '') + span(d.gust, '')},
+    vis: {l:'Dawn visibility', v:f ? alertWord(f.level === 'dense' ? 'dense fog' : f.level) : 'No fog', word:true,
+      metric:'gap', s:Dn.map(x => { const q = forDay(D.fog, x); return q ? fogRank[q.level] || 0 : 0; }),
+      n:f ? f.models.filter(m => m.level !== 'none').map(m => esc(m.name)).join(' and ') + ' see it; '
+          + (f.models.filter(m => m.level === 'none').map(m => esc(m.name)).join(' and ') || 'none') + ' does not'
+        : 'not enough models see any'},
+    rain: {l:'Rain chance', v:has(pct) ? pct : '–', u:has(pct) ? '%' : '', metric:'rain',
+      s:Dn.map((_, i) => dayPct(i)), n:`of 2.5 mm or more<br>${mmSpan(d.rain)} across models`},
+    amount: {l:'Rain in 24 hours', v:mmSpan(d.rain).replace(/\smm/, ''), u:'mm', metric:'rain', s:col('rain'),
+      n:S.day === 0 ? esc(D.categoryLo === D.categoryHi ? D.categoryLo : D.categoryLo + ' to ' + D.categoryHi.toLowerCase()) : 'range across the models'},
+    peak: {l:'Heaviest hour', v:d.peak ? fmt1(d.peak[0]) : '–', u:'mm/h', metric:'rain', s:col('peak'),
+      n:d.peak ? `models ${fmt1(d.peak[1])}–${fmt1(d.peak[2])}` : ''},
+    rh: {l:'Humidity', v:`${v0(d.rhMin)}–${v0(d.rhMax)}`, u:'%', metric:'rh', s:col('rhMin'),
+      n:'from the driest hour to the dampest'},
+  };
+  const order = rainMode() ? ['rain', 'amount', 'peak', 'high', 'feels', 'gust', 'rh', 'air']
+    : ['high', 'low', 'feels', 'air', 'gust', 'vis', 'rain', 'rh'];
+  return order.map(id => Object.assign({id}, T[id]));
+}
+
+function drawStats(){
+  const T = tiles();
+  if (!T.some(t => t.id === S.tile)) S.tile = T[0].id;
+  document.getElementById('stats').innerHTML = T.map(t =>
+    `<button type="button" class="st" data-tile="${t.id}" aria-pressed="${t.id === S.tile}">
+      <span class="l">${t.l}</span>
+      <span class="v${t.word ? ' w' : ''}">${t.v}${t.u ? `<small>${t.u}</small>` : ''}</span>
+      <span class="n">${t.n}</span>${spark(t.s, S.day)}</button>`).join('');
+}
+
+function drawSeg(){
+  document.getElementById('seg').innerHTML =
+    `<button type="button" data-span="day" aria-pressed="${S.span === 'day'}">This day</button>
+     <button type="button" data-span="week" aria-pressed="${S.span === 'week'}">7 days</button>
+     <button type="button" data-table="1" aria-pressed="${S.table}">Table</button>`;
+}
+
+function drawNow(){
+  const d = dashDays()[S.day], el = document.getElementById('now');
+  if (!d){ el.innerHTML = `<div class="say"><p class="verdict">${esc(D.validDate)}</p></div>`; return; }
+  const pct = dayPct(S.day), th = D.thermal ? forDay(D.thermal.days, d) : null;
+  const pw = (D.plainWeek || []).find(x => x.iso === d.iso);
+  const name = (d.iso === istToday() ? 'Today, ' : '') + d.long;
+  let big, verdict;
+  if (rainMode()){
+    big = `<span>${has(pct) ? pct + '%' : '–'}<small>chance of rain</small></span>
+      <span>${deg(d.max && d.max[0])}<small>high</small></span>`;
+    verdict = (pw ? pw.headline + ' ' : '') + (d.rain ? `The models give ${mmSpan(d.rain)}.` : '');
+  } else {
+    big = `<span>${deg(d.max && d.max[0])}<small>high</small></span>
+      <span>${deg(d.min && d.min[0])}<small>low</small></span>`;
+    const bits = th ? [[th.depMax, 'by day'], [th.depMin, 'by night']].filter(x => has(x[0])).map(x => vsNormal(x[0]) + ' ' + x[1]) : [];
+    const t = bits.length === 2 && /near/.test(bits[0]) && /near/.test(bits[1])
+      ? 'Near normal by day and by night' : bits.join(', ');
+    const r = d.rain && d.rain[2] < 0.5 ? 'No model gives any rain.'
+      : `${has(pct) ? pct + '% chance of rain' : 'Some rain possible'}; the models give ${mmSpan(d.rain)}.`;
+    verdict = (t ? t.charAt(0).toUpperCase() + t.slice(1) + '. ' : '') + r;
+  }
+  el.innerHTML = `<div class="big">${big}</div>
+    <div class="say"><p class="dayname">${esc(name)}</p><p class="verdict">${esc(verdict)}</p></div>`;
+}
+
+function drawDays(){
+  document.getElementById('days').innerHTML = dashDays().map((d, i) =>
+    `<button type="button" data-day="${i}" aria-pressed="${i === S.day}">
+      <span class="d">${d.iso === istToday() ? 'Today' : esc(d.dow)}</span><span class="dt">${esc(d.date)}</span>
+      <span class="hl">${deg(d.max && d.max[0])} <i>${deg(d.min && d.min[0])}</i></span>
+      <span class="tg">${esc(dayTag(d, i))}</span></button>`).join('');
+}
+/* A new day redraws everything that depends on it - and only the panels that
+   do, so a loaded Windy map or an open radar is not thrown away. */
+function drawDay(){
+  drawDays(); drawNow(); buildSky(); drawStats(); drawSeg(); drawChart();
+  if (['week', 'air', 'cold'].includes(S.panel)) drawPanel(dayPanels(), S);
+}
+
+/* ---------- panels ---------- */
+function dayPanels(){
+  const hot = dashDays().some(d => d.max && d.max[0] >= 34);
+  const L = {
+    week: ['week', 'Week', weekPanelHtml],
+    air: ['air', 'Air', airHtml],
+    cold: ['cold', (D.coldest || (D.fog || []).length) ? (hot ? 'Heat, cold and fog' : 'Cold and fog') : 'Heat', tempPanelHtml],
+    storm: ['storm', 'Storms', () => basinsHtml() + systemsHtml() + regionsHtml()],
+    rain: ['rain', 'Rain and radar', rainPanelHtml],
+    score: ['score', 'Track record', () => trackHtml(D) ||
+      '<div class="card"><h2>Track record</h2><p>No verified days yet for this build.</p></div>'],
+    why: ['why', 'Behind the forecast', whyPanelHtml],
+  };
+  return (rainMode() ? ['rain', 'week', 'storm', 'cold', 'air', 'score', 'why']
+    : ['week', 'air', 'cold', 'storm', 'rain', 'score', 'why']).map(k => L[k]);
+}
+
+/* The rest of a day in one line of figures. */
+function dayStats(d, i){
+  const a = airPlan(forDay(D.aqi, d)), pct = dayPct(i);
+  return [has(pct) ? `${pct}% rain` : '', d.rain && d.rain[2] >= 0.5 ? mmSpan(d.rain) : '',
+    d.gust ? `gusts ${Math.round(d.gust[0])} kmph` : '', a ? `air ${a.v}` : ''].filter(Boolean).join(', ');
+}
+
+/* The stored advice is about rain. Outside the monsoon a dry weekend can still
+   be a bad one to spend outdoors, so heat and air get their say. */
+function weekendPlans(wk){
+  const say = wk.map(p => dashDays().find(d => d.iso === p.iso)).filter(Boolean).map(d => {
+    const a = airPlan(forDay(D.aqi, d)), hot = d.feels && d.feels[0] >= 41;
+    const why = [hot ? `feels like ${Math.round(d.feels[0])}°` : '', a && a.v > 200 ? `air is ${a.cat.toLowerCase()} at ${a.v}` : ''].filter(Boolean);
+    return why.length ? `${d.long.split(' ')[0]}: ${why.join(' and ')}, so keep hard exercise short.` : '';
+  }).filter(Boolean);
+  return say.length ? `${/dry/i.test(D.weekend.verdict) ? 'Rain will not get in the way.' : D.weekend.plans} ${say.join(' ')}` : D.weekend.plans;
+}
+
+function weekPanelHtml(){
+  const Dn = dashDays();
+  const all = Dn.flatMap(d => [d.min && d.min[1], d.max && d.max[2]]).filter(has);
+  const lo = Math.floor(Math.min(...all)) - 1, hi = Math.ceil(Math.max(...all)) + 1;
+  const pc = v => ((v - lo) / (hi - lo) * 100).toFixed(1);
+  const wk = (D.plainWeek || []).filter(p => p.isWeekend);
+  return `<div class="card"><h2>Seven days, night low to day high</h2><div class="wk7">
+    ${Dn.map((d, i) => {
+      const p = (D.plainWeek || []).find(x => x.iso === d.iso) || {};
+      const th = D.thermal ? forDay(D.thermal.days, d) : null;
+      const nm = th && has(th.depMax) ? th.tmax - th.depMax : null;
+      return `<button type="button" class="wkr" data-day="${i}" aria-pressed="${i === S.day}">
+        <span class="dn">${esc(d.dow)} ${esc(d.date)}</span>
+        <span class="rng"><span>${deg(d.min && d.min[0])}</span>
+          <span class="trk">${d.min && d.max ? `<i style="left:${pc(d.min[0])}%;right:${(100 - pc(d.max[0])).toFixed(1)}%"></i>` : ''}
+          ${has(nm) ? `<u style="left:${pc(nm)}%"></u>` : ''}</span><span>${deg(d.max && d.max[0])}</span></span>
+        <span class="wt">${(dayPct(i) || 0) >= 20 ? esc(p.headline || '') + ' ' : ''}${dayStats(d, i)}</span></button>`; }).join('')}</div>
+    <p class="note">ECMWF's highs and lows. The upright mark is the normal high for the date.</p>
+    ${more('Advice and confidence, day by day', (D.plainWeek || []).map(p =>
+      `<p><b>${esc(p.day)}.</b> ${esc([p.detail, p.advice, p.confidence].filter(Boolean).join(' '))}</p>`).join(''))}</div>
+    ${D.weekend && wk.length ? `<div class="card"><h2>The weekend: ${esc((D.weekend.verdict || '').replace(/\.$/, '').toLowerCase())}</h2>
+      <p>${esc(weekendPlans(wk))}</p><div class="kpis" style="margin-top:12px">${wk.map(p => {
+        const d = Dn.find(x => x.iso === p.iso) || {};
+        return kpi(deg(d.max && d.max[0]) + ' / ' + deg(d.min && d.min[0]), `<b class="w" style="font-family:var(--font-ui)">${esc(d.long || p.day)}</b>${dayStats(d, Dn.indexOf(d))}`); }).join('')}</div></div>` : ''}`;
+}
+
+/* How far the week is from IMD's heatwave and cold-wave tests. Both tests
+   must be met on one day, so both are shown for the day that comes closest. */
+function criteriaHtml(){
+  const T = D.thermal;
+  if (!T || !T.limits || !T.days.length) return '';
+  const L = T.limits, days = T.days.filter(d => has(d.tmax) && has(d.tmin));
+  if (!days.length) return '';
+  const h = days.reduce((a, b) => b.tmax > a.tmax ? b : a), c = days.reduce((a, b) => b.tmin < a.tmin ? b : a);
+  const row = (name, d, ok1, t1, ok2, t2, flag) => `<div class="basin"><h3 style="margin:0 0 8px">${name}: ${esc(d.day)}</h3>
+    <p>${pill(ok1 ? 's-serious' : 's-good', ok1 ? 'met' : 'not met')} ${t1}</p>
+    <p style="margin-top:6px">${pill(ok2 ? 's-serious' : 's-good', ok2 ? 'met' : 'not met')} ${t2}</p>
+    ${flag ? `<p class="warn" style="background:var(--surface-1)"><b>Both tests met.</b> IMD also needs two stations on two days running before it declares.</p>` : ''}</div>`;
+  // 4.48 must not print as the 4.5 it just failed to reach.
+  const s = (v, lim) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(v.toFixed(1) === lim.toFixed(1) ? 2 : 1) + '°';
+  return `<div class="card"><h2>Distance from a heatwave or a cold wave</h2><div class="bas">
+    ${row('Hottest day', h, h.tmax >= L.heat, `${h.tmax.toFixed(1)}°, needs ${L.heat}°`,
+      has(h.depMax) && h.depMax >= L.heatDep, has(h.depMax) ? `${s(h.depMax, L.heatDep)} from normal, needs +${L.heatDep}°` : 'no normal to compare with', h.heatFlag)}
+    ${row('Coldest night', c, c.tmin <= L.cold, `${c.tmin.toFixed(1)}°, needs ${L.cold}° or lower`,
+      has(c.depMin) && c.depMin <= L.coldDep, has(c.depMin) ? `${s(c.depMin, L.coldDep)} from normal, needs −${Math.abs(L.coldDep)}°` : 'no normal to compare with', c.coldFlag)}</div>
+    <p class="note">IMD's tests for a ${esc(T.stationType)} station. An unofficial reading, never a warning.</p>
+    ${more('Where the normals come from', `<p>${mdBold(T.caveat)}</p>`)}</div>`;
+}
+
+function fogHtml(){
+  const F = D.fog || [];
+  const lead = `<div class="card"><h2>Fog and mist at dawn</h2>`;
+  if (!F.length) return lead + `<p>No morning this week looks like fog or mist to at least half the models.</p></div>`;
+  const names = F[0].models.map(m => m.name);
+  return lead + `<div class="scroll"><div class="hm" style="grid-template-columns:96px repeat(${names.length},minmax(92px,1fr))">
+    <span class="h"></span>${names.map(n => `<span class="h">${esc(n)}</span>`).join('')}
+    ${F.map(f => `<span class="h">${esc(f.day)}</span>` + names.map(n => {
+      const m = f.models.find(x => x.name === n) || {level:'none'}, on = m.level !== 'none';
+      return `<span class="c" style="min-height:52px;${on ? 'background:var(--accent);color:var(--on-accent)' : ''}">
+        <span><b>${on ? esc(alertWord(m.level)) : 'Clear'}</b><br>${has(m.dep) ? m.dep.toFixed(1) + '° gap' : ''}</span></span>`;
+    }).join('')).join('')}</div></div>
+    <p class="note">The gap is how far the air is from saturation at dawn. Only GFS publishes visibility here, so fog
+      is read from the ingredients. IMD's fog warnings are the official ones.</p>
+    ${more('The reasoning, morning by morning', F.map(f => `<p><b>${esc(f.day)}.</b> ${mdBold(f.sentence)}</p>`).join(''))}</div>`;
+}
+
+function tempPanelHtml(){
+  const T = D.thermal;
+  const table = T && T.days.length ? `<div class="scroll"><table><thead><tr><th>Day</th><th class="num">High</th>
+    <th class="num">vs normal</th><th class="num">Low</th><th class="num">vs normal</th><th class="num">Feels like</th></tr></thead><tbody>
+    ${T.days.map(d => { const s = v => has(v) ? (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1) : '–'; return `<tr><td>${esc(d.day)}</td>
+      <td class="num">${deg(d.tmax)}</td><td class="num">${s(d.depMax)}</td><td class="num">${deg(d.tmin)}</td>
+      <td class="num">${s(d.depMin)}</td><td class="num">${deg(d.heatIndex)}</td></tr>`; }).join('')}</tbody></table></div>` : '';
+  return criteriaHtml() + (rainMode() && !D.coldest ? '' : coldestHtml()) + (rainMode() && !(D.fog || []).length ? '' : fogHtml())
+    + (table ? `<div class="card"><h2>High, low and feels like</h2>${table}</div>` : '');
+}
+
+/* ---------- rain and radar ---------- */
+function rainPanelHtml(){
+  let h = '';
+  const nc = D.nowcast || {};
+  if (rainyWeek()){
+    const R = D.rainSource, c = D.confidence;
+    if (R && R.headline){
+      const tw = R.thunder === 'likely' ? 'Thunderstorms likely' : R.thunder === 'possible' ? 'Thunderstorms possible' : '';
+      h += `<div class="card"><h2>What kind of rain</h2><div class="srcline"><span class="srctag">${esc(R.label)}</span>
+        ${tw ? `<span class="srctag src-thunder">${tw}</span>` : ''}
+        ${has(R.windFrom) ? `<span class="srcwind">850 hPa wind from ${R.windFrom}° at ${R.windMs} m/s</span>` : ''}</div>
+        <p class="rhead" style="margin-top:10px"><b>${esc(R.headline)}.</b></p>
+        ${more('Why, and where it lands', mdBold(R.detail).split(/\n\n+/).map(p => `<p>${p}</p>`).join('')
+          + (R.terrain ? `<p>${mdBold(R.terrain)}</p>` : '')
+          + (tw && has(R.burst) && R.burst >= 0.28 ? `<p>About <b>${Math.round(R.burst * 100)}%</b> of the day's rain falls in one hour in the model: a shower, not steady rain.</p>` : '')
+          + ((R.contributors || []).length ? `<p>Also in play: ${R.contributors.map(mdBold).join('; ')}.</p>` : ''))}</div>`;
+    }
+    h += `<div class="g2"><div class="card"><h2>When today</h2>${hbars(D.windows.map(w => ({label:w.label,
+        sub:`${String(w.start).padStart(2, '0')}–${String(w.end).padStart(2, '0')}`, v:w.mm, valLabel:w.mm.toFixed(1) + ' mm',
+        tip:`${w.label}: ${w.mm.toFixed(1)} mm, peak ${w.peak.toFixed(1)} mm/h`})), {aria:'Rain by part of today'})}</div>
+      <div class="card"><h2>Model against model</h2>${hbars(D.models.map((m, i) => ({label:m.name, v:m.mm,
+        valLabel:m.mm.toFixed(1) + ' mm', fill:`var(--m${{ECMWF:1, GFS:2, ICON:3}[m.name] || i + 1})`,
+        tip:`${m.name}: ${m.mm.toFixed(1)} mm, ${m.band}`})), {aria:"Today's total by model"})}
+        <p class="note">Never averaged: a mean is a number no model predicted.</p>
+        ${D.spreadWarning ? `<div class="warn">${esc(D.spreadWarning)}</div>` : ''}</div></div>
+      <div class="card"><h2>How sure this is</h2><div class="kpis">
+        ${[['Whether it rains', c.occurrence, c.occurrenceRank], ['How much', c.amount, c.amountRank], ['What time', c.timing, c.timingRank]].map(x =>
+          `<div class="kpi"><span>${x[0]}</span><b class="w">${esc(x[1])}</b>${meter(x[2])}</div>`).join('')}
+        ${has(D.probHeavy) ? kpi(D.probHeavy + '%', `chance of heavy rain, ${D.heavyThreshold} mm or more`) : ''}</div>
+        <p class="note">${esc(c.rationale)} Trust the category before the millimetres.</p></div>`;
+    if (D.heatmap && D.heatmap.cells && D.heatmap.cells.flat().some(v => v > 0.05))
+      h += `<div class="card"><h2>The week by time of day</h2>${heatmap(D.heatmap.days, D.heatmap.parts, D.heatmap.cells,
+        {aria:'Rain by day and time of day'})}<p class="note">Millimetres. Empty cells are the dry windows.</p></div>`;
+    if (D.gradient && D.gradient.length){
+      const ramp = {coastal:'var(--seq-250)', transition:'var(--seq-400)', ghat:'var(--seq-650)', leeward:'var(--axis)'};
+      h += `<div class="card"><h2>Coast to crest to rain shadow</h2>${hbars(D.gradient.map(s => ({label:s.name, sub:s.zone,
+        v:s.hi, valLabel:`${s.lo.toFixed(0)}–${s.hi.toFixed(0)} mm`, fill:ramp[s.zone],
+        tip:`${s.name}: 850 hPa ${s.wind}, terrain ${s.terrain}`})), {aria:'Rain across the terrain'})}
+        ${D.gradientVerdict ? `<p class="note">${esc(D.gradientVerdict)}</p>` : ''}</div>`;
+    }
+    h += summaryHtml();
+  }
+  h += `<div class="card"><h2>Radar and the next few hours</h2>
+    ${nc.verdict ? `<p class="rhead">${esc(nc.verdict)}</p>` : ''}
+    ${(nc.hours || []).some(x => x.mm > 0) ? columns(nc.hours.map(x => ({v:x.mm, label:x.t.slice(0, 2),
+      tip:`${x.t}: ${x.mm.toFixed(1)} mm/h`})), {aria:'Modelled rain over the next hours'}) : ''}
+    ${radarExplainHtml(D)}
+    ${nc.radar ? `<div class="radarbar"><span class="rdot" id="rdot"></span><span id="rstamp">Radar loading</span>
+        <button class="sk-chip" type="button" id="rnow">Refresh now</button></div>
+      <div class="radar" id="radarWrap">${nc.radar.slice(0, 2).map(r => `<figure>
+        <img data-radar="${esc(r.url.split('?')[0])}" alt="${esc(r.name)}">
+        <figcaption><b>${esc(r.name)}.</b> ${esc(r.why)}</figcaption></figure>`).join('')}</div>
+      ${more('More radar pictures', nc.radar.slice(2).map(r => `<a class="lk" href="${esc(r.url)}" target="_blank" rel="noopener">
+          <b>${esc(r.name)}</b><span>${esc(r.why)}</span></a>`).join('')
+        + `<a class="lk" href="${esc(nc.radarPage)}" target="_blank" rel="noopener"><b>IMD radar page, animated</b><span>The sequence is what matters most.</span></a>
+          <a class="lk" href="${esc(nc.rainviewer)}" target="_blank" rel="noopener"><b>RainViewer animation</b><span>About two hours of frames.</span></a>`)}
+      ${more('The five-question scan' + (nc.scanAt ? `, answered at ${nc.scanAt}` : ''),
+        (nc.scan && nc.scan.length ? `<ol class="qs">${nc.scan.map(x => `<li><b>${esc(x.q)}</b><div class="qaa">${mdBold(x.a)}</div></li>`).join('')}</ol>
+          <p>Answered from the gridded analysis, not radar. It lags and smooths, so it misses a cell that has just fired.</p>`
+          : `<ol class="qs">${(nc.questions || []).map(q => `<li>${esc(q)}</li>`).join('')}</ol>`))}
+      ${more('What radar will not tell you', `<p>${(nc.limits || []).map(esc).join(' ')}</p>
+        <p>One frame gives position, not motion, so nothing here is projected forward from it. Use IMD's own nowcasts
+        for anything safety-critical.</p>`)}` : ''}</div>`;
+  return h;
+}
+
+/* ---------- the working behind it ---------- */
+function whyPanelHtml(){
+  const g = D.ingredients || {}, M = D.monsoonState, s = D.summary;
+  return `<div class="card"><h2>The ingredients today</h2><div class="kpis">
+      ${kpi(nn(g.dewPoint) + '°', `dew point, ${nn(g.spread)}° below the air`)}
+      ${kpi(nn(g.pwat) + ' mm', 'water in the whole column')}
+      ${kpi(`${nn(g.rh925)}/${nn(g.rh850)}/${nn(g.rh700)}`, `humidity % at 925, 850, 700 hPa: ${esc(g.depthClass)}`, true)}
+      ${kpi(nn(g.wind850Speed) + ' m/s', `850 hPa wind, from the ${esc(g.wind850Dir)}`)}
+      ${kpi(nn(g.orographic) + ' m/s', `straight at the Ghats: ${esc(g.forcingClass)}`)}
+      ${kpi(nn(g.capePeak), `CAPE, J/kg: ${esc(g.capeClass)}`)}
+      ${kpi(nn(g.shear) + ' m/s', `shear: ${esc(g.shearClass)}`)}</div>
+      <p><b>${esc(alertWord(D.regime))}.</b> ${esc(D.regimeNote)}</p>
+      ${more('Mechanism and moisture notes', `<p>${esc(D.mechanism)}</p><p>${esc(g.moistureNote)} ${esc(g.liftNote)} ${esc(g.stormMode)}</p>`)}
+      ${s && s.meteorology ? more('Why the weather is doing this', s.meteorology.map(t => `<p>${mdBold(t)}</p>`).join('')) : ''}
+      ${s && s.geography ? more('Why the region splits the way it does', s.geography.map(t => `<p>${mdBold(t)}</p>`).join('')) : ''}
+      ${D.synoptic ? more('The synoptic setting', `<div class="syn">${D.synoptic}</div>`) : ''}</div>
+    ${M && M.sentence ? `<div class="card"><h2>Where the monsoon is</h2><p class="rhead"><b>${esc(M.label)}.</b> ${esc(M.sentence)}</p>
+      ${M.disagrees ? `<div class="warn">The calendar says <b>${esc(M.calendar)}</b>; the fields say <b>${esc(M.diagnosed)}</b>, and this page follows the fields.</div>` : ''}
+      ${(M.criteria || []).length ? `<div class="scroll"><table><thead><tr><th>IMD withdrawal test</th><th>Reads as</th><th>Evidence</th></tr></thead><tbody>
+        ${M.criteria.map(c => `<tr><td>${esc(c.name)}</td><td>${pill(c.ok ? 's-warning' : 's-good', c.ok ? 'met' : 'not met')}</td><td>${esc(c.why)}</td></tr>`).join('')}
+        </tbody></table></div>` : ''}<p class="note">${esc(M.note)}</p></div>` : ''}
+    ${upstreamHtml()}${driversHtml()}${windyMapHtml()}${linksHtml()}`;
 }
 
 function render(){
+  applyMood();
   if (D.page === 'weekly') return renderWeekly();
-  const c = D.confidence, ing = D.ingredients;
-  const probTxt = D.probability !== null ? D.probability + '%' : D.modelAgreement;
-  let h = '';
-
-  /* Which page this is. The monsoon gets the rain-first page this agent was
-     built as; every other season gets weather first - temperature, air,
-     cyclones, cold - because those are what the season is made of. Decided in
-     Python from the DIAGNOSED season (withdrawal.py), never the calendar. */
-  const weatherMode = D.pageMode === 'weather';
-  const rainWeek = (D.outlook || []).some(o =>
-    (o.probability || 0) >= 30 || (o.hi || o.rainHi || 0) >= 2.5);
-  const showRain = !weatherMode || (D.probability || 0) >= 20
-    || (D.rainHi || 0) >= 2.5 || rainWeek;
-
-  const alertsCard = () => {
-    let h = '';
-  if (D.alerts && D.alerts.length){
-      h += `<div class="card" style="border-color:var(--alert-edge)">
-        <h2>⚡ Major weather shifts — next 7 days</h2>
-        ${D.alerts.map(a => `<div class="alert a-${esc(a.severity)}">
-          <div class="ai">${esc(a.icon)}</div>
-          <div><div class="at"><span class="tag">${esc(a.label)}</span> ${esc(a.title)}</div>
-          <div class="ab">${mdBold(a.body)}${subList(a.points)}</div></div></div>`).join('')}
-      </div>`;
-    } else {
-      h += `<div class="card"><h2>⚡ Major weather shifts</h2>
-        <p class="sub" style="margin:0">No major shifts in the next seven days —
-          the pattern holds steady throughout.</p></div>`;
-    }
-    return h;
-  };
-  const systemsCard = () => {
-    let h = '';
-    /* ---- systems ---- */
-    if (D.systems){
-      const sy = D.systems;
-      h += `<div class="card"><h2>Low pressure systems, troughs and storms</h2>
-        <p style="margin:0 0 12px">${esc(sy.trough)}</p>`;
-      if (sy.list && sy.list.length){
-        h += sy.list.map(s => `<div class="sysrow">
-          <div class="at"><span class="tag t-${esc(s.relevance)}">${esc(s.relevance)}</span> ${esc(s.headline)}</div>
-          <div class="ab">${esc(s.reasoning)}${subList(s.points)}</div>
-          <div class="pc">Closest approach ~${s.distanceKm} km · minimum ${s.pressure} hPa · ${s.motion==='unresolved' ? `resolved over ${s.durationH} h — too short to say if it is moving` : s.motion==='slow' ? `moves under one grid cell in ${s.durationH} h` : `moves ${s.movedKm} km in ${s.durationH} h`}</div>
-        </div>`).join('');
-      } else {
-        h += `<p class="sub">No significant low pressure area or depression tracked
-          within range this week. Rain will be driven by the broad monsoon flow and
-          terrain rather than by an organised system.</p>`;
-      }
-      if (sy.cycloneWindow){
-        h += `<div class="quote"><b>Cyclone season.</b> This month falls in an
-          Arabian Sea cyclone window. For anything beyond casual tracking, IMD's
-          official cyclone bulletins are authoritative and this tool is not.</div>`;
-      }
-      h += `</div>`;
-    }
-    return h;
-  };
-  const thermalCard = () => {
-    let h = '';
-    /* ---- heat & cold ---- */
-    if (D.thermal && D.thermal.days && D.thermal.days.length){
-      const th = D.thermal;
-      h += `<div class="card"><h2>Heat and cold — next 7 days</h2>
-        <p style="margin:0 0 12px"><b>${esc(th.headline)}.</b></p>
-        <div class="scroll"><table><thead><tr><th>Day</th><th class="num">Max</th>
-          <th class="num">vs normal</th><th class="num">Min</th>
-          <th class="num">Feels like</th><th>Flag</th></tr></thead><tbody>
-        ${th.days.map(d => {
-          let flag = '';
-          if (d.heatFlag === 'severe-criteria') flag = '<span class="tag t-critical">severe heat</span>';
-          else if (d.heatFlag === 'heatwave-criteria') flag = '<span class="tag t-warning">heatwave criteria</span>';
-          else if (d.coldFlag) flag = '<span class="tag t-watch">cold criteria</span>';
-          else if (d.heatIndex >= 41) flag = '<span class="tag t-warning">danger (feels-like)</span>';
-          else if (d.heatIndex >= 32) flag = '<span class="tag t-watch">extreme caution</span>';
-          return `<tr><td>${esc(d.day)}</td>
-            <td class="num">${d.tmax === null ? '--' : d.tmax.toFixed(0)+'°'}</td>
-            <td class="num">${d.depMax === null ? '--' : (d.depMax>=0?'+':'')+d.depMax.toFixed(1)}</td>
-            <td class="num">${d.tmin === null ? '--' : d.tmin.toFixed(0)+'°'}</td>
-            <td class="num">${d.heatIndex === null ? '--' : d.heatIndex.toFixed(0)+'°'}</td>
-            <td>${flag}</td></tr>`;
-        }).join('')}
-        </tbody></table></div>
-        <div class="quote">${esc(th.caveat)}</div></div>`;
-    }
-    return h;
-  };
-
-  h += `<header>
-    <div>
-      <h1>${esc(D.site)} — ${weatherMode ? 'weather' : 'rain forecast'}</h1>
-      <p class="sub">${esc(D.validDate)} · issued ${esc(D.issued)} · ${esc(D.season)}</p>
-    </div>
-    ${navHtml('today')}
-  </header>` + refreshBarHtml();
-
-  /* ---- right now: the radar leads, the model follows ----
-     The one line worth reading on a phone. When there is a fresh scan it says
-     what the beam sees falling, and only then what the models expect. */
-  if (D.nowLine){
-    h += `<div class="card"><h2>Right now</h2>
-      <p class="rhead" style="margin:0">${mdBold(D.nowLine)}</p></div>`;
-  }
-
-  if (weatherMode){
-    h += todayCard();
-    h += coldestHtml();
-    h += alertsCard();
-    h += aqiCard();
-    h += basinsHtml();
-    h += systemsCard();
-    h += thermalCard();
-  }
-
-  /* ---- wind and feels-like ----
-     Feels-like sits in the second column on purpose: it is the number people
-     actually experience, and on this coast it runs several degrees above the
-     thermometer for months at a time. The gap beside it is the humidity, which
-     is the part readers find surprising. */
-  if (D.wind && D.wind.length){
-    const W = D.wind;
-    const first = W[0];
-    h += `<div class="card"><h2>Wind and how it will feel</h2>
-      ${first && first.sentence
-        ? `<p class="rhead">${mdBold(first.sentence)}</p>` : ''}
-      <div class="scroll"><table style="white-space:nowrap"><thead><tr>
-        <th>Day</th><th>Feels like</th><th>Actual</th><th>Wind</th>
-        <th>Gust</th><th>From</th>
-      </tr></thead><tbody>
-      ${W.map(w => `<tr>
-        <td>${esc(w.day)}</td>
-        <td class="num"><b>${w.feels === null || w.feels === undefined
-          ? '—' : w.feels + '&deg;C'}</b>${
-          w.gap ? ` <span class="muted">(+${w.gap})</span>` : ''}</td>
-        <td class="num">${w.temp === null || w.temp === undefined
-          ? '—' : w.temp + '&deg;C'}</td>
-        <td class="num">${w.maxMs === null || w.maxMs === undefined
-          ? '—' : w.maxMs.toFixed(0) + ' m/s'}</td>
-        <td class="num">${w.gustKmph === null || w.gustKmph === undefined
-          ? '—' : w.gustKmph + ' kmph'}</td>
-        <td>${esc(w.from || '—')}</td></tr>`).join('')}
-      </tbody></table></div>
-      <div class="quote">Feels-like is the NWS heat index — temperature and
-        humidity only, and the bracketed figure is how much the humidity adds.
-        It is a shade value: the sun makes it worse, and a sea breeze takes
-        some back, which is why the wind is beside it rather than inside it.
-        IMD's heat-index danger band opens at 41&deg;C.</div>
-    </div>`;
-  }
-
-  /* ---- morning visibility ----
-     Shown per model rather than as one verdict, because the models disagree
-     about dawn humidity at this point more than they disagree about almost
-     anything else: over January 2026 every flagged morning was ECMWF and ICON
-     against GFS, which ran 4-10C drier and reported 24 km. A single headline
-     would hide the one thing a reader needs in order to decide whether to
-     leave early. */
-  if (D.fog && D.fog.length){
-    h += `<div class="card"><h2>Morning visibility</h2>
-      ${D.fog.map(f => `
-        <p class="rhead"><b>${esc(f.day)} — ${esc(
-          f.level === 'haze' ? 'haze' :
-          f.level === 'dense' ? 'dense fog' :
-          f.level === 'fog' ? 'fog' : 'mist')}</b>
-          <span class="muted">(${f.agree} of ${f.total} models)</span></p>
-        <p class="pt">${mdBold(f.sentence)}</p>
-        <div class="scroll"><table style="white-space:nowrap"><thead><tr>
-          <th>Model</th><th>Call</th><th>Dew-point gap</th><th>Wind</th>
-          <th>Overnight cooling</th><th>Visibility</th>
-        </tr></thead><tbody>
-        ${(f.models || []).map(m => `<tr>
-          <td>${esc(m.name)}</td>
-          <td><b>${esc(m.level === 'none' ? 'nothing' : m.level)}</b></td>
-          <td class="num">${m.dep === null ? '—' : m.dep.toFixed(1) + '&deg;C'}</td>
-          <td class="num">${m.wind === null ? '—' : m.wind.toFixed(1) + ' m/s'}</td>
-          <td class="num">${m.cool === null ? '—' : m.cool.toFixed(0) + '&deg;C'}</td>
-          <td class="num">${m.vis === null || m.vis === undefined ? 'not published'
-            : (m.vis >= 10000 ? 'clear' : Math.round(m.vis) + ' m')}</td>
-          </tr>`).join('')}
-        </tbody></table></div>`).join('')}
-      <div class="quote">Fog is diagnosed from the ingredients — a small
-        dew-point gap, light wind, clear sky and a big overnight temperature
-        fall — because only GFS publishes a visibility field for this point.
-        IMD's fog warnings are the official ones.</div>
-    </div>`;
-  }
-
-  /* ---- where the monsoon is ----
-     Ahead of everything else, because it is the frame the rest gets read
-     inside. The calendar used to decide this on its own, and on 1 Oct 2026 it
-     announced the post-monsoon while the westerly was still running and a low
-     sat 139 km offshore. The four rows are IMD's own withdrawal tests, shown
-     whether or not they are met - a reader can check them against an IMD
-     chart, which is the point. */
-  if (D.monsoonState && D.monsoonState.sentence){
-    const M = D.monsoonState;
-    h += `<div class="card"><h2>Where the monsoon is</h2>
-      <p class="rhead"><b>${esc(M.label)}.</b> ${esc(M.sentence)}</p>
-      ${M.disagrees
-        ? `<div class="warn">The calendar calls this
-           <b>${esc(M.calendar)}</b>; the fields say <b>${esc(M.diagnosed)}</b>,
-           and the wording on this page follows the fields. A date cannot know
-           where the monsoon is.</div>`
-        : ''}
-      ${(M.criteria || []).length ? `<table style="margin-top:12px"><thead><tr>
-        <th>IMD withdrawal test</th><th>Reads as</th><th>Evidence</th>
-      </tr></thead><tbody>
-      ${(M.criteria || []).map(c => `<tr>
-        <td>${esc(c.name)}</td>
-        <td><span class="pill ${c.ok ? 's-warning' : 's-good'}"
-            style="padding:2px 9px;font-size:12px;white-space:nowrap"
-            ><span class="dot"></span>${c.ok ? 'met' : 'not met'}</span></td>
-        <td>${esc(c.why)}</td></tr>`).join('')}
-      </tbody></table>` : ''}
-      <div class="quote">${esc(M.note)}</div>
-    </div>`;
-  }
-
-  if (!weatherMode) h += basinsHtml();
-
-  /* ---- what KIND of rain ----
-     Placed before the amounts. Millimetres alone cannot tell a reader what a
-     day will feel like: twelve from the monsoon is a grey hours-long soak,
-     twelve from an easterly storm is one violent quarter-hour. The driver
-     also decides WHERE it lands, because an easterly reverses the terrain. */
-  if (showRain && D.rainSource && D.rainSource.headline){
-    const S = D.rainSource;
-    const tw = S.thunder === 'likely' ? 'Thunderstorms likely'
-             : S.thunder === 'possible' ? 'Thunderstorms possible' : '';
-    h += `<div class="card"><h2>What kind of rain this is</h2>
-      <div class="srcline">
-        <span class="srctag src-${esc(S.key)}">${esc(S.label)}</span>
-        ${tw ? `<span class="srctag src-thunder">&#9889; ${tw}</span>` : ''}
-        ${S.windFrom !== null && S.windFrom !== undefined
-          ? `<span class="srcwind">850 hPa wind ${S.windFrom}&deg; at ${S.windMs} m/s</span>` : ''}
-      </div>
-      <p class="rhead" style="margin-top:10px"><b>${esc(S.headline)}.</b></p>
-      ${mdBold(S.detail).split(/\n\n+/).map(p => `<p class="pt">${p}</p>`).join('')}
-      ${S.terrain ? `<div class="quote">${mdBold(S.terrain)}</div>` : ''}
-      ${tw && S.burst !== null && S.burst !== undefined && S.burst >= 0.28
-        ? `<p class="rhow">About <b>${Math.round(S.burst*100)}%</b> of the day's
-           rain is modelled to fall in a single hour &mdash; the shape of a
-           shower rather than of steady rain.</p>` : ''}
-      ${S.contributors && S.contributors.length
-        ? `<p class="rhow">Also in play: ${S.contributors.map(mdBold).join('; ')}.</p>` : ''}
-    </div>`;
-  }
-
-  if (!weatherMode) h += alertsCard();
-
-  h += summaryHtml();
-  h += windyMapHtml();
-  h += driversHtml();
-  h += skodaHtml();
-
-  /* ---- the weekend, called out on its own ---- */
-  if (D.weekend && D.plainWeek){
-    const wk = D.plainWeek.filter(p => p.isWeekend);
-    if (wk.length){
-      h += `<div class="card"><h2>This weekend</h2>
-        <p style="margin:0 0 4px;font-size:16px;font-weight:620">${esc(D.weekend.verdict)}</p>
-        <p class="sub" style="margin:0 0 12px">${esc(D.weekend.plans)}</p>
-        ${wk.map(p => `<div class="pday">
-          <div class="pic">${esc(p.icon)}</div>
-          <div class="pbody">
-            <div class="pd">${esc(p.day)}</div>
-            <div class="ph">${esc(p.headline)}</div>
-            ${p.detail ? `<div class="pt">${esc(p.detail)}</div>` : ''}
-            ${p.advice ? `<div class="pa">${esc(p.advice)}</div>` : ''}
-            <div class="pc">${esc(p.confidence)}</div>
-          </div></div>`).join('')}
-      </div>`;
-    }
-  }
-
-  /* ---- plain English week ---- */
-  if (D.plainWeek && D.plainWeek.length){
-    h += `<div class="card"><h2>In plain English</h2>
-      <p class="sub" style="margin:-6px 0 14px">The forecast. Everything further
-        down is the working behind it.</p>`;
-    let prevAdvice = null, prevChar = null;
-    h += D.plainWeek.map(p => {
-      const showAdvice = p.advice && p.advice !== prevAdvice;
-      prevAdvice = p.advice;
-      return `<div class="pday">
-        <div class="pic">${esc(p.icon)}</div>
-        <div class="pbody">
-          <div class="pd">${esc(p.day)}</div>
-          <div class="ph">${esc(p.headline)}</div>
-          ${p.detail ? `<div class="pt">${esc(p.detail)}</div>` : ''}
-          ${showAdvice ? `<div class="pa">${esc(p.advice)}</div>` : ''}
-          <div class="pc">${esc(p.confidence)}</div>
-        </div></div>`;
-    }).join('');
-    h += `</div>`;
-  }
-
-  /* Rain detail - hero, tiles, hourly rates, model comparison, terrain
-     gradient, dayparts and the live radar. Every one of these reads zero
-     through a dry winter, and on 20 Nov 2026 a dozen of them sat above
-     the heat-and-cold card a reader actually needed. Shown whenever
-     there is rain to show, in any season - a January western
-     disturbance still gets the full treatment. */
-  if (showRain){
-  /* hero + headline */
-  h += `<div class="card">
-    <div class="hero">
-      <div class="fig">${esc(probTxt)}</div>
-      <div class="cap">chance of measurable rain (&ge;${D.heavyThreshold ? '2.5' : '2.5'} mm)
-        ${D.members ? `<br><span class="muted">from a ${D.members}-member ensemble</span>` : ''}</div>
-    </div>
-    <p class="headline">
-      <span class="pill s-${esc(D.status)}"><span class="dot"></span>${esc(D.statusIcon)}
-        ${esc(D.categoryLo === D.categoryHi ? D.categoryLo : D.categoryLo + ' to ' + D.categoryHi)}</span>
-      &nbsp;${D.rainLo.toFixed(0)}–${D.rainHi.toFixed(0)} mm expected · ${esc(D.character)}
-    </p>
-    <div class="quote">Report the <b>category</b>, not the millimetre figure — model agreement on
-      category is defensible, agreement on a number is not.</div>
-  </div>`;
-
-  /* tiles */
-  h += `<div class="card"><h2>At a glance</h2><div class="tiles">
-    <div class="tile"><div class="lab">Rain range</div><div class="val">${D.rainLo.toFixed(0)}–${D.rainHi.toFixed(0)}<span style="font-size:14px;font-weight:500"> mm</span></div>
-      <div class="note">median ${D.rainMedian.toFixed(0)} mm</div></div>
-    <div class="tile"><div class="lab">Peak hourly rate</div><div class="val">${D.peakRate}<span style="font-size:14px;font-weight:500"> mm/h</span></div>
-      <div class="note">${D.wetHours} wet hours, longest run ${D.longestRun} h</div></div>
-    <div class="tile"><div class="lab">Heavy-rain chance</div><div class="val">${D.probHeavy !== null ? D.probHeavy + '%' : '--'}</div>
-      <div class="note">&ge;${D.heavyThreshold} mm/24h (IMD heavy)</div></div>
-    <div class="tile"><div class="lab">Confidence — rain occurs</div><div class="val" style="font-size:17px">${esc(c.occurrence)}</div>${meter(c.occurrenceRank)}</div>
-    <div class="tile"><div class="lab">Confidence — amount</div><div class="val" style="font-size:17px">${esc(c.amount)}</div>${meter(c.amountRank)}</div>
-    <div class="tile"><div class="lab">Confidence — timing</div><div class="val" style="font-size:17px">${esc(c.timing)}</div>${meter(c.timingRank)}</div>
-  </div>
-  <div class="quote">${esc(c.rationale)}</div></div>`;
-
-  /* mechanism */
-  h += `<div class="card"><h2>Mechanism — why, before how much</h2>
-    <p style="margin:0 0 8px"><b>${esc(D.regime)}</b> — ${esc(D.regimeNote)}</p>
-    <p style="margin:0;color:var(--text-secondary);font-size:14px">${esc(D.mechanism)}</p>
-    <div class="quote">system &rarr; wind response &rarr; moisture transport &rarr; lifting zone
-      &rarr; expected rain footprint</div></div>`;
-
-  /* hourly */
-  const hourRows = D.hourly.map(r => ({
-    v: r.mm,
-    label: r.h % 3 === 0 ? String(r.h).padStart(2,'0') : '',
-    tip: `<b>${String(r.h).padStart(2,'0')}:00</b> — ${r.mm.toFixed(1)} mm/h`
-  }));
-  h += `<div class="card"><h2>Hour by hour — rainfall rate (mm/h)</h2>
-    ${columns(hourRows, {unit:' mm/h', aria:'Hourly rainfall rate through the day'})}
-    <div class="quote">A day's total is often dominated by a few intense bursts — plan around
-      the burst, not the daily average.</div></div>`;
-
-  /* windows + models */
-  h += `<div class="grid g2">`;
-  const wRows = D.windows.map(w => ({
-    label: w.label, sub: `${String(w.start).padStart(2,'0')}–${String(w.end).padStart(2,'0')}`,
-    v: w.mm, valLabel: w.mm.toFixed(1) + ' mm',
-    tip: `<b>${esc(w.label)}</b> — ${w.mm.toFixed(1)} mm, peak ${w.peak.toFixed(1)} mm/h<br>Risk: ${esc(w.risk)}`
-  }));
-  h += `<div class="card"><h2>When</h2>${hbars(wRows,{labelWidth:150,aria:'Rain by part of day'})}</div>`;
-
-  const mRows = D.models.map(m => ({
-    label: m.name, v: m.mm, valLabel: m.mm.toFixed(1) + ' mm',
-    tip: `<b>${esc(m.name)}</b> — ${m.mm.toFixed(1)} mm (${esc(m.band)})`
-  }));
-  h += `<div class="card"><h2>Model comparison</h2>${hbars(mRows,{labelWidth:110,aria:'24-hour total by model'})}
-    <div class="quote">No arithmetic mean is shown, deliberately — averaging models that represent
-      different physical scenarios hides the reason they disagree.</div>
-    ${D.spreadWarning ? `<div class="warn">${esc(D.spreadWarning)}</div>` : ''}</div>`;
-  h += `</div>`;
-
-  /* terrain gradient */
-  if (D.gradient.length){
-    // Ordinal ramp along the windward approach (coast -> transition -> crest),
-    // every step clear of the ordinal contrast floor in both modes. The
-    // leeward site is NOT a step on that ramp - it is the control the gradient
-    // is measured against, so it takes neutral ink rather than a blue step.
-    const ramp = {coastal:'var(--seq-250)', transition:'var(--seq-400)',
-                  ghat:'var(--seq-550)', leeward:'var(--axis)'};
-    const gRows = D.gradient.map(s => ({
-      label: s.name + (s.home ? '  ★' : ''), sub: s.zone,
-      v: s.hi, valLabel: `${s.lo.toFixed(0)}–${s.hi.toFixed(0)} mm`,
-      fill: ramp[s.zone] || 'var(--series-1)',
-      tip: `<b>${esc(s.name)}</b> (${esc(s.zone)})<br>${s.lo.toFixed(0)}–${s.hi.toFixed(0)} mm · 850 hPa ${esc(s.wind)}<br>Terrain: ${esc(s.terrain)}`
-    }));
-    h += `<div class="card"><h2>Coast &rarr; crest &rarr; rain shadow</h2>
-      <p class="sub" style="margin:-6px 0 12px">Shade deepens along the windward approach;
-        the leeward control is grey.</p>
-      ${hbars(gRows,{labelWidth:200,aria:'Rainfall across the terrain gradient'})}
-      ${D.gradientVerdict ? `<div class="quote">${esc(D.gradientVerdict)}</div>` : ''}
-      <div class="quote">The same westerly is <i>upslope</i> at Matheran and <i>descending</i> at
-        Pune — which is why Pune is carried as a control, not another forecast point.</div></div>`;
-  }
-
-  /* outlook */
-  if (D.outlook.length){
-    const oRows = D.outlook.map(d => ({
-      v: d.hi, label: d.short,
-      tip: `<b>${esc(d.day)}</b> — ${d.lo.toFixed(0)}–${d.hi.toFixed(0)} mm<br>${esc(d.regime)}${d.chance ? '<br>Rain chance ' + esc(d.chance) : ''}`
-    }));
-    h += `<div class="card"><h2>Days ahead — rainfall range (mm)</h2>
-      ${columns(oRows,{unit:' mm',aria:'Daily rainfall for the days ahead'})}
-      <div class="scroll"><table><thead><tr><th>Day</th><th>Regime</th><th class="num">Rain</th><th class="num">Chance</th></tr></thead><tbody>
-      ${D.outlook.map(d => `<tr><td>${esc(d.day)}</td><td>${esc(d.regime)}</td>
-        <td class="num">${d.lo.toFixed(0)}–${d.hi.toFixed(0)} mm</td><td class="num">${esc(d.chance||'--')}</td></tr>`).join('')}
-      </tbody></table></div>
-      <div class="quote">At 3–5 days give the trend and risk window only — avoid exact hourly or
-        suburb-level claims at this range.</div></div>`;
-  }
-
-  /* ---- when in the day does it rain (donut + heatmap) ---- */
-  // `windows` carries the same per-daypart totals and has been in the payload
-  // all along, so the donut works on older builds too rather than waiting for
-  // the next full run.
-  D.dayparts = D.dayparts
-    || (D.windows || []).map(w => ({label: w.label, mm: w.mm}));
-
-  if (D.dayparts && D.dayparts.some(p => p.mm > 0)){
-    const ramp = ['var(--seq-250)','var(--seq-350)','var(--seq-450)',
-                  'var(--seq-550)','var(--seq-650)'];
-    const rows = D.dayparts.map((p, i) => ({
-      label: p.label, v: p.mm, fill: ramp[i % ramp.length]
-    }));
-    const total = rows.reduce((a,b) => a + b.v, 0);
-    h += `<div class="card"><h2>When it rains today</h2>
-      <p class="sub" style="margin:-6px 0 10px">Share of the day's rain by time
-        of day. Shade runs pre-dawn → night.</p>
-      ${donut(rows, {aria:"Share of today's rain by time of day"})}
-      <div class="scroll"><table><thead><tr><th>Time of day</th>
-        <th class="num">Rain</th><th class="num">Share</th></tr></thead><tbody>
-        ${rows.map(r => `<tr><td>${esc(r.label)}</td>
-          <td class="num">${r.v.toFixed(1)} mm</td>
-          <td class="num">${total ? (r.v/total*100).toFixed(0) : 0}%</td></tr>`).join('')}
-      </tbody></table></div></div>`;
-  }
-
-  if (D.heatmap && D.heatmap.cells && D.heatmap.cells.length){
-    const hm = D.heatmap;
-    h += `<div class="card"><h2>The week, hour block by hour block</h2>
-      <p class="sub" style="margin:-6px 0 12px">Darker means more rain. The
-        empty cells are your dry windows.</p>
-      ${heatmap(hm.days, hm.parts, hm.cells, {aria:'Rainfall by day and time of day'})}
-      <div class="quote">Read the columns for "which day", the rows for "what
-        time". A row that stays dark all week is a time of day worth avoiding
-        for anything outdoors.</div></div>`;
-  }
-
-  /* ---- nowcast + live radar ---- */
-  if (D.nowcast && D.nowcast.radar){
-    const nc = D.nowcast;
-    h += `<div class="card"><h2>Now — next few hours</h2>
-      <p class="sub" style="margin:-6px 0 12px">For the next 0–3 hours, radar
-        outranks every model on this page.</p>
-      ${nc.verdict ? `<p style="margin:0 0 14px">${esc(nc.verdict)}</p>` : ''}
-      ${nc.hours && nc.hours.length ? columns(nc.hours.map(x => ({
-          v:x.mm, label:x.t.slice(0,2),
-          tip:`<b>${esc(x.t)}</b> — ${x.mm.toFixed(1)} mm/h`
-        })), {unit:' mm/h', aria:'Next hours of modelled rainfall'}) : ''}
-      <div class="radarbar">
-        <span class="rdot" id="rdot"></span>
-        <span id="rstamp">Radar — loading…</span>
-        <button class="sk-chip" type="button" id="rnow">Refresh now</button>
-      </div>
-      <div class="radar" id="radarWrap">
-        ${nc.radar.slice(0,2).map(r => `<figure>
-          <img data-radar="${esc(r.url.split('?')[0])}" alt="${esc(r.name)}">
-          <figcaption><b>${esc(r.name)}</b><br>${esc(r.why)}</figcaption>
-        </figure>`).join('')}
-      </div>
-      ${radarExplainHtml(D)}
-      <div style="margin-top:12px">
-        ${nc.radar.slice(2).map(r => `<a class="lk" href="${esc(r.url)}" target="_blank" rel="noopener">
-          <b>${esc(r.name)}</b><span>${esc(r.why)}</span></a>`).join('')}
-        <a class="lk" href="${esc(nc.radarPage)}" target="_blank" rel="noopener">
-          <b>IMD radar page (animated)</b><span>The sequence — which is the one that actually matters.</span></a>
-        <a class="lk" href="${esc(nc.rainviewer)}" target="_blank" rel="noopener">
-          <b>RainViewer animation</b><span>About 2 h of frames, easier to loop.</span></a>
-      </div>
-      <h2 style="margin-top:20px">The five-question scan${nc.scanAt ? ` — answered ${esc(nc.scanAt)}` : ''}</h2>
-      ${nc.scan && nc.scan.length
-        ? `<ol class="qs qa">${nc.scan.map(x =>
-             `<li><b>${esc(x.q)}</b><div class="qaa">${mdBold(x.a)}</div></li>`
-           ).join('')}</ol>
-           <div class="quote">Answered from the gridded analysis, not radar.
-             The analysis lags and smooths, so it misses a cell that has just
-             fired and understates an intense core. Inside three hours the
-             radar loop above is still the authority — use these to know
-             <i>what to look for</i> on it.</div>`
-        : `<ol class="qs">${nc.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ol>`}
-      <div class="quote"><b>What radar will not tell you.</b>
-        ${nc.limits.map(esc).join(' ')}
-        This page reads the latest scan for what is falling now, but does not
-        extrapolate it into arrival times — one frame gives position, not
-        motion, and a straight line projected from it produces a number that
-        looks precise and is not. Use IMD's own nowcasts for anything
-        safety-critical.</div>
-    </div>`;
-  }
-  }
-
-
-
-  h += trackHtml(D);
-
-  /* ---- upstream drivers (Somali jet, mid-level dry air) ----
-     The Somali jet is the monsoon's moisture supply; in winter it is not
-     blowing towards us at all, and this card would describe its absence at
-     length. Weather mode leaves it out, on both pages. */
-  if (D.pageMode !== 'weather' && D.upstream && D.upstream.available){
-    const u = D.upstream;
-    const jetTone = /very strong|strong/.test(u.jet) ? 'good'
-                  : /weak/.test(u.jet) ? 'bad' : 'neu';
-    const dryTone = /very dry|dry/.test(u.dry) ? 'bad'
-                  : /moist/.test(u.dry) ? 'good' : 'neu';
-    const advBad = u.advection === 'steered onto us' && /dry/.test(u.dry);
-    h += `<div class="card"><h2>Upstream drivers</h2>
-      <p class="sub" style="margin:-6px 0 14px">The Somali jet decides how much
-        moisture is being delivered. The mid-level airmass decides whether it can
-        become deep cloud once it gets here.</p>
-      <div class="dgrid">
-        <div class="dtile d-${jetTone}">
-          <div class="dname">SOMALI JET</div>
-          <div class="dval">${u.jetSpeed != null ? u.jetSpeed + ' m/s' : '—'}</div>
-          <div class="dsub"><b>${esc(u.jet)}</b>${u.jetDir ? ' from ' + esc(u.jetDir) : ''}
-            ${u.sourceSupports === false ? ' · source slackening behind it' : ''}</div>
-        </div>
-        <div class="dtile d-${dryTone}">
-          <div class="dname">MID-LEVEL AIR</div>
-          <div class="dval">${u.midRh != null ? u.midRh + '%' : '—'}</div>
-          <div class="dsub"><b>${esc(u.dry)}</b>${u.advection ? ' · ' + esc(u.advection) : ''}</div>
-        </div>
-      </div>
-      ${u.reading ? `<div class="dtext">${mdBold(u.reading)}</div>` : ''}
-      ${advBad ? `<div class="quote">Dry mid-level air is being steered onto the
-        region. Low levels can look humid while cloud still fails to grow — this
-        is the setup where model rain most often fails to verify.</div>` : ''}`;
-    if (u.week && u.week.length > 1){
-      h += `<div class="ustrip">` + u.week.map(d => {
-        const t = /very strong|strong/.test(d.jet) ? 'good'
-                : /weak/.test(d.jet) ? 'bad' : 'neu';
-        return `<div class="uday">
-          <div class="ubar u-${t}" style="height:${Math.max(6, Math.min(46, (d.jetSpeed||0) * 2))}px"
-            title="${esc(d.jet)} — ${d.jetSpeed != null ? d.jetSpeed + ' m/s' : ''}"></div>
-          <div class="uval">${d.jetSpeed != null ? d.jetSpeed : '—'}</div>
-          <div class="ulab">${esc(dayShort(d.day))}</div>
-        </div>`;
-      }).join('') + `</div>
-      <div class="sub" style="margin-top:6px">Corridor jet strength through the
-        week, m/s. Read against the mid-level airmass: a strong jet under dry
-        mid-levels delivers less than its speed suggests.</div>`;
-    }
-    h += `</div>`;
-  }
-
-if (!weatherMode) h += systemsCard();
-
-  /* ---- who gets this system, and when ----
-     The regional forecasters people actually follow answer a question this
-     page did not: a low is crossing the country, so which regions get rain
-     and on which dates. Ordered wettest-first over the week. */
-  if (D.regions && D.regions.list && D.regions.list.length){
-    const rg = D.regions;
-    h += `<div class="card"><h2>Who gets this system, and when</h2>
-      <p class="sub" style="margin:-6px 0 12px">The rest of this page answers
-        what happens at Kalyan. This answers who else gets wet, and on which
-        days. Ordered by the week's total, wettest first.</p>`;
-    if (rg.lead){
-      h += `<p class="bline" style="margin:0 0 12px">
-        <b>The system driving it.</b> ${esc(rg.lead.headline)} &mdash; minimum
-        ${rg.lead.pressure} hPa, closest about ${rg.lead.closestKm.toLocaleString()} km
-        from Kalyan. Every window below is downstream of that track: if the low
-        runs further north or south, or falls apart early, the dates move with
-        it.</p>`;
-    }
-    h += `<div class="regs">` + rg.list.map(r => {
-      if (!r.wet){
-        return `<div class="reg reg-dry">
-          <div class="rgn">${esc(r.short)}</div>
-          <div class="rgw">No meaningful spell this week.</div></div>`;
-      }
-      const models = Object.keys(r.perModel)
-        .map(k => `${esc(k)} ${r.perModel[k]}`).join(' · ');
-      const span = r.windowFrom === r.windowTo
-        ? esc(r.windowFrom)
-        : esc(r.windowFrom) + '–' + esc(r.windowTo);
-      const agree = r.agreement === 'close'
-        ? 'models close'
-        : (r.agreement === 'loose' ? 'models differ' : 'models disagree badly');
-      return `<div class="reg reg-${esc(r.agreement)}">
-        <div class="rgn">${esc(r.short)}</div>
-        <div class="rgw"><b>${span}</b></div>
-        <div class="rgp">Heaviest ${esc(r.peakDay)} &middot;
-          <b>${r.peakLo}–${r.peakHi} mm</b></div>
-        <div class="rgm">${models} &middot; ${agree}</div>
-      </div>`;
-    }).join('') + `</div>`;
-    h += `<div class="quote">Seven-day model totals over large areas, so a
-      region here is not a place &mdash; Nagpur and Akola are 200 km apart and
-      share a tile. Read this for the <b>sequence and the dates</b>: who gets it
-      first, who gets it worst, who misses out. For what to do tomorrow, use the
-      Kalyan sections.</div>`;
-    h += `</div>`;
-  }
-
-if (!weatherMode){ h += thermalCard(); h += aqiCard(); }
-
-  /* ingredients */
-  h += `<div class="card"><h2>Ingredients — checked before the rain layer</h2><div class="scroll"><table>
-    <thead><tr><th>Ingredient</th><th class="num">Value</th><th>Reading</th></tr></thead><tbody>
-    <tr><td>Dew point</td><td class="num">${nn(ing.dewPoint)} °C</td><td>Temp − dew point spread ${nn(ing.spread)} °C</td></tr>
-    <tr><td>RH 925 / 850 / 700 hPa</td><td class="num">${nn(ing.rh925)} / ${nn(ing.rh850)} / ${nn(ing.rh700)} %</td><td>Moisture depth: <b>${esc(ing.depthClass)}</b></td></tr>
-    <tr><td>Precipitable water</td><td class="num">${nn(ing.pwat)} mm</td><td>${esc(ing.moistureNote)}</td></tr>
-    <tr><td>850 hPa wind</td><td class="num">${esc(ing.wind850Dir)} ${nn(ing.wind850Speed)} m/s</td><td>The moisture-transport layer</td></tr>
-    <tr><td>Terrain-normal component</td><td class="num">${nn(ing.orographic)} m/s</td><td>Orographic forcing: <b>${esc(ing.forcingClass)}</b> — ${esc(ing.liftNote)}</td></tr>
-    <tr><td>CAPE (peak)</td><td class="num">${nn(ing.capePeak)} J/kg</td><td><b>${esc(ing.capeClass)}</b> — potential, not certainty</td></tr>
-    <tr><td>Bulk shear 925→500</td><td class="num">${nn(ing.shear)} m/s</td><td><b>${esc(ing.shearClass)}</b> — ${esc(ing.stormMode)}</td></tr>
-    </tbody></table></div></div>`;
-
-  /* synoptic */
-  if (D.synoptic){
-    h += `<div class="card"><h2>Synoptic setting</h2>
-      <div style="color:var(--text-secondary);font-size:13.5px;line-height:1.65">${D.synoptic}</div></div>`;
-  }
-
-  /* links */
-  h += `<div class="grid g2">
-    <div class="card"><h2>Check it on Windy</h2>
-      <p class="sub" style="margin-bottom:8px">Pressure first, rain last — the morning-routine order.</p>
-      ${LINKS.map(l => `<a class="lk" href="${esc(l.url)}" target="_blank" rel="noopener">
-        <b>${esc(l.title)}</b><span>${esc(l.why)}</span></a>`).join('')}</div>
-    <div class="card"><h2>Compare the models</h2>
-      <p class="sub" style="margin-bottom:8px">Same layer, same place, one model at a time.</p>
-      ${MLINKS.map(l => `<a class="lk" href="${esc(l.url)}" target="_blank" rel="noopener">
-        <b>${esc(l.title)}</b><span>${esc(l.why)}</span></a>`).join('')}
-      <h2 style="margin-top:18px">Official sources</h2>
-      ${Object.entries(D.imdUrls).map(([k,v]) => `<a class="lk" href="${esc(v)}" target="_blank" rel="noopener"><b>${esc(k)}</b></a>`).join('')}
-      <a class="lk" href="${esc(D.tideUrl)}" target="_blank" rel="noopener"><b>Tide tables</b>
-        <span>Heavy rain near high tide is a materially worse flooding scenario — this page never
-        synthesises tide times, so check them here.</span></a>
-    </div></div>`;
-
-  h += `<footer>An unofficial forecast for Kalyan West, Mumbai and the wider MMR —
-    rain, temperature, heat and cold, monsoon onset and withdrawal — written the way an
-    independent regional forecaster writes: naming the mechanism, saying which way it could
-    go, and publishing its own score.<br>
-    It is <b>not</b> an IMD product and carries no authority. Where this page and IMD differ,
-    IMD is the official position. Heatwave, cold-wave, cyclone and withdrawal calls here are
-    unofficial readings of the criteria, never declarations.<br>
-    For flooding, lightning, transport and emergency decisions, follow IMD nowcasts, warnings and
-    local authority instructions.</footer>`;
-
-  document.getElementById('app').innerHTML = h;
-
-  document.querySelectorAll('.hit').forEach(el => {
-    el.addEventListener('mousemove', e => showTip(e, el.dataset.tip));
-    el.addEventListener('mouseleave', hideTip);
-  });
+  S.day = startDay();
+  document.getElementById('app').innerHTML =
+    topHtml(D.site + (rainMode() ? ' rain' : ' weather'), 'today', '') + `<main class="in">
+    ${D.nowLine ? `<div class="strip"><span class="live"></span><p>${mdBold(D.nowLine.replace(/\p{Extended_Pictographic}\uFE0F?/gu, '').trim())}</p></div>` : ''}
+    ${alertsHtml()}
+    ${dashDays().length ? `<div class="stats" id="stats" role="group" aria-label="Choose what the chart shows"></div>
+    <section class="card" aria-labelledby="ctitle"><div class="chead"><h2 id="ctitle"></h2><div class="seg" id="seg"></div></div>
+      <div class="read" id="read" aria-live="polite"></div><div id="plot"></div><p class="note" id="cnote"></p></section>` : ''}
+    <div class="ptabs" id="ptabs" role="tablist" aria-label="Sections"></div>
+    <section id="panel" role="tabpanel"></section>
+    ${skodaHtml()}${refreshBarHtml()}${FOOT}</main>`;
+  drawNow(); drawDays();
+  if (dashDays().length){ drawStats(); drawSeg(); drawChart(); }
+  drawPanel(dayPanels(), S);
   bindAll();
   skodaGreet();
 }
 
-/* All interactive wiring in one place, re-run after every render. Nothing here
-   relies on inline on* attributes, so the page behaves the same under a strict
-   Content-Security-Policy as it does opened from disk. */
+/* ==========================================================================
+   The MMR page: every place, every day, on a map and in a ranking
+   ========================================================================== */
+const FOGR = {none:0, haze:1, mist:2, fog:3, dense:4};
+const FOGW = ['Clear', 'Haze', 'Mist', 'Fog', 'Dense fog'];
+const PM = {
+  low: {l:'Coldest night', u:'°', dp:1, dir:1, deep:'colder', head:'Night low'},
+  high: {l:'Warmest day', u:'°', dp:1, dir:-1, deep:'hotter', head:'Day high'},
+  feels: {l:'Feels hottest', u:'°', dp:0, dir:-1, deep:'hotter', head:'Feels like'},
+  gust: {l:'Strongest gust', u:' kmph', dp:0, dir:-1, deep:'windier', head:'Peak gust'},
+  rain: {l:'Wettest place', u:' mm', dp:0, dir:-1, deep:'wetter', head:'Rain'},
+  fog: {l:'Foggiest dawn', u:'', dp:0, dir:-1, deep:'foggier', head:'Dawn fog'},
+};
+const ZONES = {all:'All', coastal:'Coast', transition:'Inland belt', ghat:'Ghats', leeward:'Rain shadow'};
+
+/* One place, one element, for the chosen day or the whole week. The week's
+   figure is the day that wins it, except rain, which adds up. */
+function placeStat(p, m, day){
+  if (m === 'fog'){
+    const v = (day < 0 ? p.days : [p.days[day]]).map(x => FOGR[x.fog] || 0);
+    const top = Math.max(...v), n = v.filter(x => x > 0).length;
+    return {v:top + n / 100, text:FOGW[top], when:day < 0 && n ? `${n} morning${n > 1 ? 's' : ''}` : ''};
+  }
+  const pick = (day < 0 ? p.days : [p.days[day]]).map((x, i) => ({s:x[m], i:day < 0 ? i : day})).filter(x => x.s);
+  if (!pick.length) return null;
+  const say = v => v.toFixed(PM[m].dp) + PM[m].u;
+  if (m === 'rain' && day < 0){
+    const v = pick.reduce((a, x) => a + x.s[0], 0);
+    return {v, text:'~' + say(v), when:'over the week'};
+  }
+  const b = pick.reduce((a, x) => PM[m].dir * x.s[0] < PM[m].dir * a.s[0] ? x : a);
+  const d = dashDays()[b.i];
+  return {v:b.s[0], lo:b.s[1], hi:b.s[2], text:say(b.s[0]),
+    when:(m === 'low' ? 'night into ' : '') + d.dow + ' ' + d.date};
+}
+function ranking(m, day){
+  return places().map(p => ({p, s:placeStat(p, m, day)})).filter(x => x.s)
+    .sort((a, b) => PM[m].dir * (a.s.v - b.s.v));
+}
+
+function weekTiles(){
+  const T = ['low', 'high', 'feels', 'gust', 'fog', 'rain'].map(m => {
+    const r = ranking(m, W.day), top = r[0];
+    const none = !top || ((m === 'rain' && top.s.v < 0.5) || (m === 'fog' && top.s.v < 1));
+    const series = dashDays().map((_, i) => { const q = ranking(m, i)[0]; return q ? Math.floor(q.s.v * 10) / 10 : null; });
+    return {id:m, l:PM[m].l, word:m === 'fog' || !top,
+      v:!top ? 'Over' : none ? (m === 'fog' ? 'No fog' : '0 mm') : top.s.text,
+      n:!top ? 'that night has already passed' : none ? 'at any of the ' + r.length + ' places'
+        : `<b>${esc(top.p.name)}</b><br>${esc(top.s.when)}`, s:series};
+  });
+  const d = dashDays()[Math.max(0, W.day)], A = D.aqi || [];
+  const worst = A.length ? A.reduce((a, b) => airPlan(b).v > airPlan(a).v ? b : a) : null;
+  const a = W.day < 0 ? worst : forDay(A, d), p = airPlan(a);
+  const near = [].concat((D.systems && D.systems.list) || []).sort((x, y) => x.distanceKm - y.distanceKm)[0];
+  const bas = (D.basins || []).filter(b => has(b.closestKm)).sort((x, y) => x.closestKm - y.closestKm)[0];
+  T.push({id:'air', l:'Air quality', v:p ? p.v : '–', n:p ? pill(airTone(p.cat), p.cat) + (W.day < 0 ? `<br>worst on ${esc(a.day)}` : '') : 'no reading',
+    s:dashDays().map(x => { const q = airPlan(forDay(A, x)); return q ? q.v : null; }), open:true});
+  T.push({id:'storm', l:'Nearest low', v:near ? near.distanceKm.toLocaleString() + ' km' : bas ? bas.closestKm.toLocaleString() + ' km' : 'None',
+    word:!near && !bas, n:near ? esc(near.headline.split(' — ')[0].split(' - ')[0]) : bas ? esc(bas.basin) : 'none within range this week', s:[], open:true});
+  return T;
+}
+
+function drawWeekHead(){
+  const d = dashDays()[W.day];
+  document.getElementById('days').innerHTML =
+    `<button type="button" data-day="-1" aria-pressed="${W.day < 0}"><span class="d">Week</span><span class="dt">all seven</span></button>` +
+    dashDays().map((x, i) => {
+      const hi = ranking('high', i)[0], lo = ranking('low', i)[0], r = ranking('rain', i)[0];
+      return `<button type="button" data-day="${i}" aria-pressed="${i === W.day}">
+        <span class="d">${x.iso === istToday() ? 'Today' : esc(x.dow)}</span><span class="dt">${esc(x.date)}</span>
+        <span class="hl">${deg(hi && hi.s.v)} <i>${deg(lo && lo.s.v)}</i></span>
+        <span class="tg">${r && r.s.v >= 2.5 ? 'to ' + Math.round(r.s.v) + ' mm' : D.pageMode === 'rain' ? 'little rain' : 'dry'}</span></button>`;
+    }).join('');
+  const lo = ranking('low', W.day)[0], hi = ranking('high', W.day)[0], rn = ranking('rain', W.day)[0];
+  const wet = D.pageMode === 'rain' && rn;
+  const label = String(D.weekRegime.label).split(' · ').map(alertWord).join(', ');
+  document.getElementById('now').innerHTML = `<div class="big">
+      ${wet ? `<span>${Math.round(rn.s.v)}<small>mm at ${esc(rn.p.name)}</small></span>` : `<span>${deg(hi && hi.s.v)}<small>warmest, ${hi ? esc(hi.p.name) : ''}</small></span>`}
+      <span>${wet ? deg(hi && hi.s.v) : deg(lo && lo.s.v)}<small>${wet ? 'warmest' : lo ? 'coldest, ' + esc(lo.p.name) : 'night has passed'}</small></span></div>
+    <div class="say"><p class="dayname">${d ? esc((d.iso === istToday() ? 'Today, ' : '') + d.long) : esc(label)}</p>
+      <p class="verdict">${W.day < 0 ? esc(D.weekRegime.note)
+        : esc(((D.rainTypes || []).find(x => x.day === dayLab(d)) || {}).headline || '')}</p></div>`;
+}
+
+function drawWeek(){
+  drawWeekHead(); buildSky();
+  const T = weekTiles();
+  document.getElementById('stats').innerHTML = T.map(t =>
+    `<button type="button" class="st" data-tile="${t.id}"${t.open ? '' : ` aria-pressed="${t.id === W.tile}"`}>
+      <span class="l">${t.l}</span><span class="v${t.word ? ' w' : ''}">${t.v}</span>
+      <span class="n">${t.n}</span>${spark(t.s, W.day)}</button>`).join('');
+  drawMap();
+  if (W.panel === 'air') drawPanel(weekPanels(), W);
+}
+
+/* Places at their true positions. The coast and the crest of the Ghats are
+   drawn by hand to orient the eye, and the page says so. */
+const COAST = [[72.66,20],[72.72,19.85],[72.7,19.7],[72.74,19.55],[72.76,19.45],[72.8,19.33],[72.78,19.24],[72.82,19.12],
+  [72.812,19.03],[72.802,18.9],[72.84,18.92],[72.87,19],[72.95,19.05],[72.97,18.95],[72.93,18.85],[72.87,18.75],[72.858,18.64],[72.9,18.45],[72.96,18.2]];
+const CREST = [[73.52,20],[73.52,19.7],[73.66,19.5],[73.74,19.33],[73.55,19.08],[73.42,18.8],[73.38,18.55],[73.42,18.2]];
+function drawMap(){
+  const box = document.getElementById('map');
+  if (!box) return;
+  const m = W.tile, c = PM[m], all = ranking(m, W.day);
+  const d = dashDays()[W.day];
+  document.getElementById('mtitle').textContent = c.head + (d ? ', ' + d.dow + ' ' + d.date : ', whole week');
+  document.getElementById('zones').innerHTML = Object.entries(ZONES).filter(z => z[0] === 'all' || places().some(p => p.zone === z[0]))
+    .map(z => `<button type="button" data-zone="${z[0]}" aria-pressed="${W.zone === z[0]}">${z[1]}</button>`).join('');
+  const rows = all.filter(x => W.zone === 'all' || x.p.zone === W.zone);
+  if (!rows.length){
+    box.innerHTML = ''; document.getElementById('rank').innerHTML = '<p>That night has already passed.</p>'; return;
+  }
+  const vals = all.map(x => x.s.v), lo = Math.min(...vals), hi = Math.max(...vals);
+  const W0 = Math.max(260, box.clientWidth), H0 = Math.round(W0 * 1.04);
+  const X = lon => (lon - 72.5) / 1.5 * W0, Y = lat => (19.86 - lat) / 1.5 * H0;
+  const line = pts => pts.map(q => X(q[0]).toFixed(1) + ' ' + Y(q[1]).toFixed(1)).join('L');
+  const shade = v => { const t = hi === lo ? 0.5 : (v - lo) / (hi - lo); return Math.round(12 + (c.dir > 0 ? 1 - t : t) * 88); };
+  const sel = W.place && all.find(x => x.p.key === W.place);
+  // Name only what the reader needs named: the leader, home, and a chosen place.
+  const named = [sel || rows[0], all.find(x => x.p.home)].filter((x, i, a) => x && a.indexOf(x) === i);
+  box.innerHTML = `<svg viewBox="0 0 ${W0} ${H0}" height="${H0}" role="img" aria-label="Map of ${all.length} places, shaded by ${esc(c.head.toLowerCase())}. The ranking beside it lists the same values.">
+    <path d="M0 0L${line(COAST)}L0 ${H0}Z" fill="var(--sea)"/>
+    <path d="M${line(CREST)}" fill="none" stroke="var(--axis)" stroke-width="3" stroke-dasharray="1 7" stroke-linecap="round"/>
+    <text class="tick" x="${W0 * 0.03}" y="${H0 * 0.95}">Arabian Sea</text>
+    <text class="tick" x="${X(73.44)}" y="${H0 * 0.96}">Ghats</text>
+    ${all.slice().reverse().map(x => { const on = W.zone === 'all' || x.p.zone === W.zone; return `<circle data-place="${x.p.key}"
+      cx="${X(x.p.lon)}" cy="${Y(x.p.lat)}" r="${sel === x ? 12 : 9}" opacity="${on ? 1 : 0.25}"
+      fill="color-mix(in oklab,var(--accent) ${shade(x.s.v)}%,var(--surface-1))" stroke="var(--text-primary)"
+      stroke-width="${x.p.home || sel === x ? 3 : 1.2}" data-tip="${esc(x.p.name)}: ${esc(x.s.text)}"/>`; }).join('')}
+    ${named.map((x, i) => { const px = X(x.p.lon), end = px > W0 * 0.62; const up = i && Math.abs(Y(x.p.lat) - Y(named[0].p.lat)) < 18 ? 20 : 0;
+      return `<text class="mlab" x="${px + (end ? -15 : 15)}" y="${Y(x.p.lat) + 5 + up}" text-anchor="${end ? 'end' : 'start'}">${esc(x.p.name)} ${esc(x.s.text)}</text>`; }).join('')}</svg>`;
+  const los = all.map(x => has(x.s.lo) ? x.s.lo : x.s.v), his = all.map(x => has(x.s.hi) ? x.s.hi : x.s.v);
+  const a = m === 'rain' || m === 'gust' || m === 'fog' ? 0 : Math.min(...los), z = Math.max(...his);
+  const pc = v => (z === a ? 0 : (v - a) / (z - a) * 96 + 2).toFixed(1);
+  document.getElementById('rank').innerHTML = `<div class="rk">${rows.map((x, i) => `<button type="button" data-place="${x.p.key}"
+      aria-pressed="${sel === x}"><span class="i">${i + 1}</span>
+    <span>${esc(x.p.name)}${x.p.home ? ' <b>(home)</b>' : ''}</span>
+    <span class="pl">${has(x.s.lo) ? `<i style="left:${pc(x.s.lo)}%;right:${(100 - pc(x.s.hi)).toFixed(1)}%"></i>` : ''}<u style="left:${pc(x.s.v)}%"></u></span>
+    <span class="q">${esc(x.s.text)}</span></button>`).join('')}</div>`;
+  document.getElementById('mread').innerHTML = sel
+    ? `<b>${esc(sel.p.name)}</b>${sel.p.elev >= 150 ? `, ${sel.p.elev} m up` : ''}: ` + ['low', 'high', 'feels', 'gust', 'rain', 'fog']
+        .map(k => { const s = placeStat(sel.p, k, W.day); return s ? `${PM[k].head.toLowerCase()} <b>${esc(s.text)}</b>` : ''; }).filter(Boolean).join(', ') + '.'
+    : `Deeper is ${c.deep}. Press a place to see everything about it.${m === 'rain' && W.day < 0
+        ? " The week adds up ECMWF's daily totals: a size, not a figure." : ''}`;
+}
+
+function weekPanels(){
+  const rainWk = (D.siteRows || []).some(s => (s.week || 0) >= 2.5), rm = D.pageMode === 'rain';
+  const L = [];
+  if (rm || rainWk) L.push(['rain', 'Rain by area', weekRainHtml]);
+  L.push(['storm', 'Storms', () => basinsHtml() + systemsHtml()]);
+  if (D.regions && D.regions.list && D.regions.list.length) L.push(['region', 'Maharashtra', regionsHtml]);
+  L.push(['air', 'Air', airHtml]);
+  if (rm) L.push(['wind', 'Wind and trough', forcingHtml]);
+  L.push(['days', 'Day by day', () => `<div class="card"><h2>Day by day</h2>${(D.narratives || []).map((n, i) =>
+    `<details class="more"${i ? '' : ' open'}><summary>${esc(n.day)}: ${esc(alertWord(n.regime))}</summary><div>${esc(n.text)}</div></details>`).join('')}</div>`]);
+  L.push(['why', 'Behind the forecast', () => {
+    const s = D.summary;
+    return `<div class="card"><h2>The pattern this week</h2><p>${esc(D.weekRegime.note)}</p>
+      <p class="note">Read from the wind: the 850 hPa flow at the Ghats, the monsoon trough and the offshore trough. Not from a rain total.</p>
+      ${s && s.meteorology ? more('Why the weather is doing this', s.meteorology.map(t => `<p>${mdBold(t)}</p>`).join('')) : ''}
+      ${D.synoptic ? more('The synoptic setting', `<div class="syn">${D.synoptic}</div>`) : ''}</div>
+      ${upstreamHtml()}${driversHtml()}${windyMapHtml()}${linksHtml()}`; }]);
+  return L;
+}
+
+function weekRainHtml(){
+  const A = D.areas || [], S0 = D.siteRows || [];
+  const cells = S0.map(s => s.cells.map(c => c.hi));
+  const max = Math.max(...cells.flat(), 1);
+  return `<div class="card"><h2>Rain by area, wettest first</h2>${hbars(A.map(a => ({label:a.name + (a.home ? ' (home)' : ''),
+      v:a.weekMm, valLabel:'~' + a.weekMm.toFixed(0) + ' mm', fill:a.home ? 'var(--accent)' : 'var(--seq-400)',
+      tip:`${a.name}: wettest ${a.wettestDay}, ${a.wettestMm.toFixed(0)} mm`})), {aria:'Weekly rain by area'})}
+      <p class="note">The middle of the three models each day, averaged over each area and added up, so it will not
+        match ECMWF's own totals on the map.</p>
+      ${more('What to expect in each area', A.map(a => `<p><b>${esc(a.name)}.</b> ${esc(a.plain)}</p>`).join(''))}</div>
+    <div class="card"><h2>Every place, every day</h2><div class="scroll"><div class="hm"
+      style="grid-template-columns:120px repeat(${S0[0].cells.length},minmax(58px,1fr)) 64px">
+      <span class="h"></span>${S0[0].cells.map(c => `<span class="h">${esc(c.short)}</span>`).join('')}<span class="h">Week</span>
+      ${S0.map(s => `<span class="h">${esc(s.name.replace(/^(Navi )?Mumbai - /, ''))}</span>` + s.cells.map(c => {
+        const t = c.hi / max; return `<span class="c" data-tip="${esc(c.tip)}" style="background:${c.hi < 1 ? 'none'
+          : `color-mix(in oklab,var(--accent) ${Math.round(14 + t * 86)}%,var(--surface-1))`}${t > 0.55 ? ';color:var(--on-accent)' : ''}">${
+          c.hi < 1 ? '–' : c.lo.toFixed(0) + '–' + c.hi.toFixed(0)}</span>`; }).join('') + `<span class="h"><b>~${s.week.toFixed(0)}</b></span>`).join('')}
+      </div></div><p class="note">Millimetres in 24 hours, as the range across ECMWF, GFS and ICON. The week column adds up
+      daily medians, so it gives a size and not a figure. A big gap between the Ghats and Pune means a classic westerly;
+      a small one means an inland system and rain for everyone.</p></div>`;
+}
+
+function forcingHtml(){
+  const T = D.thresholds;
+  return `<div class="card"><h2>Wind straight at the Ghats</h2>${columns(D.windRows.map(r => ({v:Math.max(0, r.orographic), label:r.short,
+      fill:r.orographic >= T.orogStrong ? 'var(--seq-650)' : r.orographic >= T.orogModerate ? 'var(--seq-550)' : 'var(--seq-250)',
+      tip:`${r.day}: 850 hPa ${r.dir} ${r.speed.toFixed(1)} m/s, ${r.forcing}`})), {max:T.orogVeryStrong * 1.15, aria:'Terrain-normal wind by day'})}
+      <p class="note">Metres per second. ${T.orogModerate.toFixed(1)} is a loaded engine, ${T.orogStrong.toFixed(1)} is strong. Wind running along
+      the ridge lifts almost nothing however fast it is.</p></div>
+    <div class="card"><h2>The monsoon trough</h2><div class="scroll"><table><thead><tr><th>Day</th><th class="num">Axis</th><th>Phase</th></tr></thead><tbody>
+      ${(D.troughRows || []).map(r => `<tr><td>${esc(r.day)}</td><td class="num">${esc(r.axis)}</td>
+        <td>${pill(r.phase.indexOf('break') === 0 ? 's-warning' : r.phase.indexOf('active') === 0 ? 's-good' : 's-none', r.phase)}</td></tr>`).join('')}
+      </tbody></table></div><p class="note">Several days at the foothills, 28°N or beyond, is the break signal. Watch which way it moves across the week.</p></div>`;
+}
+
+function renderWeekly(){
+  W.day = -1;
+  if (D.pageMode === 'rain' && !W.place) W.tile = 'rain';
+  document.getElementById('app').innerHTML = topHtml('Mumbai MMR week', 'week', ' wk') + `<main class="in">
+    ${alertsHtml()}
+    ${places().length ? `<div class="stats" id="stats" role="group" aria-label="Choose what the map shows"></div>
+    <section class="card" aria-labelledby="mtitle"><div class="chead"><h2 id="mtitle"></h2>
+      <div class="seg" id="zones" role="group" aria-label="Filter by zone" style="flex-wrap:wrap"></div></div>
+      <p class="rhead" id="mread" aria-live="polite"></p>
+      <div class="mapwrap"><div id="map"></div><div id="rank"></div></div>
+      <p class="note">Dots mark ECMWF's value and the bar behind each one spans all three models. Coast and crest are drawn by hand.
+        A 25 km grid blurs neighbouring towns together, so a gap of a few tenths between two of them means nothing.</p></section>` : ''}
+    <div class="ptabs" id="ptabs" role="tablist" aria-label="Sections"></div>
+    <section id="panel" role="tabpanel"></section>
+    ${skodaHtml()}${FOOT}</main>`;
+  if (places().length) drawWeek();
+  else document.getElementById('now').innerHTML = `<div class="say"><p class="dayname">${esc(D.weekRegime.label)}</p><p class="verdict">${esc(D.weekRegime.note)}</p></div>`;
+  drawPanel(weekPanels(), W);
+  bindAll();
+  skodaGreet();
+}
+
 /* ---------- live radar ------------------------------------------------
    IMD overwrites these images in place roughly every 10 minutes, always at the
    same URL. A page built once therefore shows whatever frame existed at build
@@ -4805,6 +4214,7 @@ function showRadarFallback(){
 
 function startRadar(){
   if (!document.getElementById('radarWrap')) return;
+  if (radarFailed) return showRadarFallback();
   radarRefresh(false);
   clearInterval(radarTimer);
   radarTimer = setInterval(() => { if (!radarFailed) radarRefresh(false); },
@@ -4817,19 +4227,14 @@ function startRadar(){
 }
 
 function bindAll(){
-  applyMood();
+  wire();
   buildSky();
-  bindWindy();
-  bindDrivers();
   skodaBind();
-  startRadar();
-
   const theme = document.getElementById('themeBtn');
   if (theme && !theme.dataset.bound){
     theme.dataset.bound = '1';
     theme.addEventListener('click', toggleTheme);
   }
-
   const tabs = document.getElementById('viewTabs');
   if (tabs && !tabs.dataset.bound){
     tabs.dataset.bound = '1';
@@ -4838,112 +4243,11 @@ function bindAll(){
       if (btn) showView(btn.dataset.view);
     });
   }
-
   const rbtn = document.getElementById('rbtn');
   if (rbtn && !rbtn.dataset.bound){
     rbtn.dataset.bound = '1';
     rbtn.addEventListener('click', doRefresh);
   }
-}
-
-/* ---------- the animated sky -----------------------------------------
-   Density is driven by the actual forecast, so the animation is a reading of
-   the data rather than decoration: a light-rain day gets a few drops, a
-   very-heavy day gets a downpour and the occasional flash. */
-/* A cloud silhouette built from overlapping lobes on a flat base — the shape
-   people actually read as "cloud". Three variants so a sky with several does
-   not look like one asset repeated. */
-function cloudSvg(seed){
-  const shapes = [
-    'M18 62 Q18 44 34 42 Q39 25 58 26 Q74 20 84 34 Q104 33 106 50 '
-      + 'Q120 52 118 62 Z',
-    'M12 62 Q12 47 27 45 Q31 30 48 31 Q60 20 74 30 Q92 28 95 44 '
-      + 'Q112 46 110 62 Z',
-    'M20 62 Q16 46 33 44 Q36 28 55 29 Q70 22 80 36 Q99 36 100 50 '
-      + 'Q116 54 112 62 Z',
-  ];
-  return `<svg viewBox="0 0 130 66" aria-hidden="true">
-    <path d="${shapes[seed % shapes.length]}" fill="currentColor"/></svg>`;
-}
-
-function buildSky(){
-  const sky = document.getElementById('sky');
-  if (!sky) return;
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches){
-    sky.innerHTML = '';
-    return;
-  }
-
-  const mood = document.documentElement.getAttribute('data-wx') || 'light';
-  // Sun stays visible on light-rain days too - that is what a Konkan monsoon
-  // day actually looks like between spells, and it reads better than an
-  // unbroken grey field.
-  const spec = {
-    sunny:  {drops:0,   clouds:2, sun:true,  flash:false},
-    light:  {drops:30,  clouds:4, sun:true,  flash:false},
-    wet:    {drops:65,  clouds:5, sun:false, flash:false},
-    heavy:  {drops:115, clouds:7, sun:false, flash:false},
-    severe: {drops:165, clouds:8, sun:false, flash:true},
-  }[mood] || {drops:30, clouds:4, sun:false, flash:false};
-
-  let html = '';
-  if (spec.sun){
-    // Disc plus a corona of tapered rays, drawn once and rotated slowly.
-    let rays = '';
-    for (let a = 0; a < 360; a += 30){
-      rays += `<rect x="49.2" y="6" width="1.6" height="13" rx="0.8"
-        fill="currentColor" opacity=".55"
-        transform="rotate(${a} 50 50)"/>`;
-    }
-    html += `<div class="sunwrap"><div class="glow"></div>
-      <svg viewBox="0 0 100 100" aria-hidden="true">
-        ${rays}<circle cx="50" cy="50" r="19" fill="currentColor" opacity=".38"/>
-      </svg></div>`;
-  }
-
-  for (let i = 0; i < spec.clouds; i++){
-    const w = 200 + Math.random() * 280;
-    const top = 3 + Math.random() * 54;
-    const dur = 80 + Math.random() * 90;
-    const op = (0.10 + Math.random() * 0.13).toFixed(2);
-    html += `<div class="cloud" style="width:${w}px;top:${top}vh;
-      opacity:${op};animation-duration:${dur}s;
-      animation-delay:-${(Math.random() * dur).toFixed(1)}s">
-      ${cloudSvg(i)}</div>`;
-  }
-
-  if (spec.drops){
-    let drops = '';
-    for (let i = 0; i < spec.drops; i++){
-      const dur = 0.55 + Math.random() * 0.75;
-      drops += `<i style="left:${Math.random() * 100}%;
-        height:${9 + Math.random() * 18}px;
-        animation-duration:${dur}s;
-        animation-delay:-${(Math.random() * dur).toFixed(2)}s;
-        opacity:${(0.18 + Math.random() * 0.32).toFixed(2)}"></i>`;
-    }
-    html += `<div class="rainlayer" style="opacity:1">${drops}</div>`;
-  }
-
-  html += '<div class="flash" id="flash"></div>';
-  sky.innerHTML = html;
-
-  if (spec.flash) scheduleFlash();
-}
-
-let flashTimer = null;
-function scheduleFlash(){
-  clearTimeout(flashTimer);
-  const next = 7000 + Math.random() * 16000;
-  flashTimer = setTimeout(() => {
-    const f = document.getElementById('flash');
-    if (f){
-      f.classList.remove('on');
-      void f.offsetWidth;              // restart the animation
-      f.classList.add('on');
-    }
-    scheduleFlash();
-  }, next);
 }
 
 function skodaGreet(){

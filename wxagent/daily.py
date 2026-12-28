@@ -20,6 +20,7 @@ import re
 
 from . import config as C
 from . import (
+    dashboard,
     arrivals as arrmod,
     belts as beltmod,
     radar as radarmod,
@@ -376,7 +377,8 @@ def run(target_day: date | None = None, *, quiet: bool = False,
     # winter rework. aqi.py says at length what the model cannot see.
     if not quiet:
         print("  reading air quality (CAMS, on CPCB's national scale)...")
-    aqi_days = aqi.outlook(week_days)
+    aq_hourly = aqi.fetch(days=len(week_days) + 1)
+    aqi_days = aqi.outlook(week_days, hourly=aq_hourly) if aq_hourly else []
     if not quiet and fog_mornings:
         print(f"  morning visibility: {len(fog_mornings)} morning(s) flagged")
 
@@ -539,6 +541,10 @@ def run(target_day: date | None = None, *, quiet: bool = False,
         synoptic_text=_synoptic_html(synoptic.render(sp, sys_pic)),
     )
     payload["gradientVerdict"] = grad_verdict
+    payload["seasonKey"] = season
+    # The figures the page's tiles, day strip and chart are drawn from.
+    payload["dash"] = dashboard.build_daily(pf, week_days, PRIMARY_MODEL,
+                                            aq_hourly)
     payload["aqi"] = [{
         "day": f"{a.day:%a %d %b}", "aqi": a.aqi, "category": a.category,
         "dominant": aqi.NAMES.get(a.dominant, a.dominant),
@@ -703,6 +709,13 @@ def run(target_day: date | None = None, *, quiet: bool = False,
         "headline": thermal_out.headline,
         "caveat": thermal_out.caveat,
         "stationType": thermal_out.station_type,
+        # What the "distance from a heatwave" card measures against.
+        "limits": {
+            "heat": thermal.HEAT_THRESHOLD[thermal_out.station_type],
+            "heatDep": thermal.HEAT_DEPARTURE,
+            "cold": thermal.COLD_THRESHOLD[thermal_out.station_type],
+            "coldDep": thermal.COLD_DEPARTURE,
+        },
         "days": [
             {"day": t.day.strftime("%a %d %b"),
              "tmax": t.tmax, "tmin": t.tmin,

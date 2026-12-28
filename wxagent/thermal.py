@@ -149,29 +149,50 @@ class Normals:
         return self.tmin.get((d.month, d.day))
 
 
-def _cache_path(site, first: date, last: date, years: int):
-    span = f"{first:%m%d}-{last:%m%d}"
-    return C.CACHE_DIR / f"normals_{site.key}_{span}_{years}y.json"
+def _cache_path(site, first_year: int, last_year: int):
+    return C.CACHE_DIR / f"climate_{site.key}_{first_year}-{last_year}.json"
+
+
+def _windowed(samples: dict[tuple[int, int], list[float]]
+              ) -> dict[tuple[int, int], float]:
+    """Mean over +/-NORMAL_WINDOW_DAYS for every calendar day, wrapping round
+    New Year - 28 December and 3 January share a window."""
+    cal = [date(2000, 1, 1) + timedelta(days=i) for i in range(366)]
+    pools = [samples.get((d.month, d.day), []) for d in cal]
+    out = {}
+    for i, d in enumerate(cal):
+        vals = [v for k in range(-NORMAL_WINDOW_DAYS, NORMAL_WINDOW_DAYS + 1)
+                for v in pools[(i + k) % 366]]
+        if vals:
+            out[(d.month, d.day)] = statistics.mean(vals)
+    return out
 
 
 def fetch_normals(site, target_days: Sequence[date], *,
                   years: int = NORMAL_YEARS,
                   quiet: bool = True) -> Normals:
     """
-    Build day-of-year normals from ERA5 for the calendar window covering the
-    target days, averaged over the last `years` years.
+    Day-of-year normals from ERA5, over the last `years` complete years.
 
-    Cached on disk. Climatological normals for a fixed calendar window do not
-    change between runs, and recomputing them costs one archive request per
-    year per site - forty requests a run across the MMR thermal sites, enough
-    on its own to trip the free tier's rate limit.
+    One request brings a site's whole decade, and the result is cached for the
+    calendar year. It used to be one request per year for each seven-day
+    window, cached under that window's dates, which went wrong three ways:
+
+      * the window moves every day, so nothing was ever reused - a fresh forty
+        requests a run to the slow archive API, and from December 2026 that ran
+        the cloud build past its step limit almost daily;
+      * a window crossing New Year asked for an end date before its start, so
+        every "vs normal" figure was blank from 26 December;
+      * it averaged each date's own ten values while the page said "+/-7-day
+        window". The window is now real.
     """
     if not target_days:
         return Normals()
 
-    first, last = min(target_days), max(target_days)
+    last_year = min(target_days).year - 1
+    first_year = last_year - years + 1
 
-    cache = _cache_path(site, first, last, years)
+    cache = _cache_path(site, first_year, last_year)
     if cache.exists():
         try:
             blob = json.loads(cache.read_text(encoding="utf-8"))
@@ -186,57 +207,47 @@ def fetch_normals(site, target_days: Sequence[date], *,
         except (json.JSONDecodeError, KeyError, OSError, ValueError):
             pass                                   # rebuild on any cache fault
 
-    this_year = first.year
-    pad = timedelta(days=NORMAL_WINDOW_DAYS)
+    try:
+        # ERA5 by name: the archive's default splices in other analyses.
+        raw = _get_json(ARCHIVE_URL, {
+            "latitude": site.lat, "longitude": site.lon,
+            "start_date": f"{first_year}-01-01",
+            "end_date": f"{last_year}-12-31",
+            "daily": "temperature_2m_max,temperature_2m_min",
+            "models": "era5", "timezone": C.TIMEZONE,
+        }, timeout=60, retries=2)
+    except Exception as exc:                      # noqa: BLE001
+        # Departures are blank without this; the forecast itself is not.
+        print(f"  ! climate normals unavailable for {site.name}: {exc}")
+        return Normals()
+    if isinstance(raw, list):
+        raw = raw[0]
+    daily = raw.get("daily", {})
 
     samples_max: dict[tuple[int, int], list[float]] = {}
     samples_min: dict[tuple[int, int], list[float]] = {}
-
-    for back in range(1, years + 1):
-        y = this_year - back
-        try:
-            start = date(y, first.month, first.day) - pad
-            end = date(y, last.month, last.day) + pad
-        except ValueError:                        # 29 Feb
-            continue
-        params = {
-            "latitude": site.lat, "longitude": site.lon,
-            "start_date": start.isoformat(), "end_date": end.isoformat(),
-            "daily": "temperature_2m_max,temperature_2m_min",
-            "timezone": C.TIMEZONE,
-        }
-        try:
-            raw = _get_json(ARCHIVE_URL, params, timeout=90)
-        except Exception as exc:                  # noqa: BLE001
-            if not quiet:
-                print(f"  ! normals {y} failed: {exc}")
-            continue
-        if isinstance(raw, list):
-            raw = raw[0]
-        daily = raw.get("daily", {})
-        for t, mx, mn in zip(daily.get("time", []),
-                             daily.get("temperature_2m_max", []),
-                             daily.get("temperature_2m_min", [])):
-            d = date.fromisoformat(t)
-            key = (d.month, d.day)
-            if mx is not None:
-                samples_max.setdefault(key, []).append(mx)
-            if mn is not None:
-                samples_min.setdefault(key, []).append(mn)
+    for t, mx, mn in zip(daily.get("time", []),
+                         daily.get("temperature_2m_max", []),
+                         daily.get("temperature_2m_min", [])):
+        d = date.fromisoformat(t)
+        if mx is not None:
+            samples_max.setdefault((d.month, d.day), []).append(mx)
+        if mn is not None:
+            samples_min.setdefault((d.month, d.day), []).append(mn)
 
     normals = Normals(
-        tmax={k: statistics.mean(v) for k, v in samples_max.items() if v},
-        tmin={k: statistics.mean(v) for k, v in samples_min.items() if v},
-        years=years,
+        tmax=_windowed(samples_max), tmin=_windowed(samples_min), years=years,
         source=f"ERA5, {years}-year mean over a "
                f"+/-{NORMAL_WINDOW_DAYS}-day window",
     )
 
-    if normals.tmax:
+    if len(samples_max) >= 360:                   # never cache a partial year
         try:
             cache.write_text(json.dumps({
-                "tmax": {f"{m}-{d}": v for (m, d), v in normals.tmax.items()},
-                "tmin": {f"{m}-{d}": v for (m, d), v in normals.tmin.items()},
+                "tmax": {f"{m}-{d}": round(v, 2)
+                         for (m, d), v in normals.tmax.items()},
+                "tmin": {f"{m}-{d}": round(v, 2)
+                         for (m, d), v in normals.tmin.items()},
                 "years": normals.years, "source": normals.source,
             }), encoding="utf-8")
         except OSError:
